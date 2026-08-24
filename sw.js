@@ -1,12 +1,12 @@
-const APP_VERSION = "v1.9.7"; // build:version
+const APP_VERSION = "v1.9.8"; // build:version
 const CACHE_PREFIX = "snapcanvas-shell-";
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const META_CACHE = "snapcanvas-update-meta";
 const SELECTED_KEY = "./__selected_shell__";
 const PRECACHE = [
   "./.nojekyll",
-  "./assets/pages-BkSwwAFp.js",
-  "./assets/pages-DCP3vrPJ.css",
+  "./assets/pages-BRRWMZ6Y.css",
+  "./assets/pages-CGXOJZ_u.js",
   "./favicon.svg",
   "./icons/app-icon.svg",
   "./icons/apple-touch-icon.png",
@@ -138,3 +138,4 @@ self.addEventListener("fetch", (event) => {
   }
   event.respondWith(assetResponse(request).catch(() => Response.error()));
 });
+
