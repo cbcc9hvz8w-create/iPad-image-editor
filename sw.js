@@ -1,12 +1,12 @@
-const APP_VERSION = "v1.9.10"; // build:version
+const APP_VERSION = "v1.9.11"; // build:version
 const CACHE_PREFIX = "snapcanvas-shell-";
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const META_CACHE = "snapcanvas-update-meta";
 const SELECTED_KEY = "./__selected_shell__";
 const PRECACHE = [
   "./.nojekyll",
-  "./assets/pages-BgSQgqFq.js",
   "./assets/pages-D7RkBkBu.css",
+  "./assets/pages-y43drzPX.js",
   "./favicon.svg",
   "./icons/app-icon.svg",
   "./icons/apple-touch-icon.png",
@@ -135,6 +135,5 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(navigationResponse(request, url.searchParams.has("rollback")));
     return;
   }
-  event.respondWith(assetResponse(request).catch(() => Response.error()));
+event.respondWith(assetResponse(request).catch(() => Response.error()));
 });
-
