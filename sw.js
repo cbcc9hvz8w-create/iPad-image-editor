@@ -5,8 +5,8 @@ const META_CACHE = "snapcanvas-update-meta";
 const SELECTED_KEY = "./__selected_shell__";
 const PRECACHE = [
   "./.nojekyll",
-  "./assets/pages-BRRWMZ6Y.css",
-  "./assets/pages-CGXOJZ_u.js",
+  "./assets/pages-C3EIsQYd.css",
+  "./assets/pages-DBs_5sIO.js",
   "./favicon.svg",
   "./icons/app-icon.svg",
   "./icons/apple-touch-icon.png",
@@ -52,7 +52,6 @@ self.addEventListener("install", (event) => {
     await self.skipWaiting();
   })());
 });
-
 self.addEventListener("message", (event) => {
   const reply = (payload) => event.ports?.[0]?.postMessage(payload);
   if (event.data?.type === "SKIP_WAITING") {
