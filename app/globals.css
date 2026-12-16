@@ -312,13 +312,7 @@ p {
   outline: 3px solid #5790e8;
 }
 .canvas-wrap.resolution-native {
-  width: var(--resolution-preview-width);
-  max-width: none;
-  max-height: none;
-}
-.canvas-wrap.resolution-native canvas {
-  max-width: none;
-  max-height: none;
+  width: min(100%, var(--resolution-preview-width), calc((100dvh - 245px) * var(--canvas-ratio, 1)));
 }
 .stage-status {
   z-index: 4;
@@ -1920,10 +1914,6 @@ fieldset input[type="number"],
 
 .quality-controls { margin: 10px 0 14px; }
 .quality-controls p { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: #526078; }
-.quality-controls .segmented small { font-size: 11px; color: inherit; }
-.quality-controls .segmented button { min-height: 52px; }
-.quality-controls label { display:flex; align-items:center; gap:8px; min-height:44px; font-size:13px; }
-.quality-controls input { width:20px; height:20px; accent-color:var(--accent); }
 .quality-controls .anki-copy {
   background: var(--accent); color: white; font-size: 13px; font-weight: 700;
   border: 0; border-radius: 12px; margin-top: 8px; width: 100%; min-height: 44px;

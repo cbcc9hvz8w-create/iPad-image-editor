@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createInitialEdit, cropPixelDimensions, dimensionsForLongEdge, outputFilename } from "../app/image-utils.ts";
 
-test("640×623を長辺320pxへ実寸リサイズする", () => {
+test("640×623を長辺320pxへ表示サイズを変更する", () => {
   assert.deepEqual(dimensionsForLongEdge(320, 640 / 623), { width: 320, height: 312 });
 });
 
@@ -16,11 +16,11 @@ test("中央50%トリミングは画像データのpx数を半分にする", () 
   assert.deepEqual(cropPixelDimensions(2000, 1200, { x: .25, y: .25, w: .5, h: .5 }), { width: 1000, height: 600 });
 });
 
-test("PNG/JPEGの出力名を正しい拡張子で作る", () => {
+test("旧JPEG設定でもPNGファイル名を使う", () => {
   const edit = createInitialEdit(640, 623);
   edit.output.format = "image/jpeg";
   edit.output.suffix = "resized_320";
-  assert.equal(outputFilename("IMG_1234.PNG", edit), "IMG_1234_resized_320.jpg");
+  assert.equal(outputFilename("IMG_1234.PNG", edit), "IMG_1234_resized_320.png");
   edit.output.format = "image/png";
   edit.output.filenameMode = "sequence";
   assert.equal(outputFilename("anything.jpg", edit, 9), "IMG_010_resized_320.png");
@@ -56,25 +56,18 @@ test("縞模様を1pxに縮小しても特定の1点に偏らない", () => {
   assert.equal(output[3], 255);
 });
 
-import { detailShift } from "../app/image-utils.ts";
-test("細線補正は均一な部分を保ち、明暗差を最大22階調に制限する", () => {
-  assert.equal(detailShift(80,320), 0);
-  assert.ok(detailShift(120,600) < 0);
-  assert.ok(detailShift(160,480) > 0);
-  assert.equal(detailShift(0,1020), -22);
-  assert.equal(detailShift(255,0), 22);
-});
+import { exportDimensions, flattenCanvasScaleToPixels } from "../app/image-utils.ts";
 
-import { exportDimensions } from "../app/image-utils.ts";
-test("縮小後の表示サイズとPNGの画素数を分ける", () => {
+test("プリセット・拡大・縮小・旧版の容量制限でも元の画素を保持する", () => {
   const source = {width: 2000, height: 1600};
-  const edit = createInitialEdit(2000,1600,{}, {x: .25,y: .25,w:.5,h:.5});
-  edit.outputWidth = 250;
-  edit.outputHeight = 200;
-  assert.equal(exportDimensions(source, edit).width, 250);
-  edit.retainPixels = true;
-  assert.equal(exportDimensions(source, edit).width, 1000);
-  assert.equal(exportDimensions(source, edit).height, 800);
-  edit.output.format = "image/jpeg";
-  assert.equal(exportDimensions(source, edit).width, 250);
+  const edit = createInitialEdit(2000,1600,{format:"image/jpeg", targetBytes:1000}, {x:.25,y:.25,w:.5,h:.5});
+  for (const scale of [.25, 1, 2]) {
+    edit.transform.scale = scale;
+    const display = flattenCanvasScaleToPixels(edit);
+    assert.equal(display.outputWidth, 1000 * scale);
+    assert.deepEqual(exportDimensions(source,display), {width:1000,height:800});
+  }
+  edit.outputWidth=320;
+  edit.outputHeight=100;
+  assert.deepEqual(exportDimensions(source,edit), {width:1000,height:800});
 });
