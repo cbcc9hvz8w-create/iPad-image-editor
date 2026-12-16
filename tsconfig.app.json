@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "noEmit": true },
+  "compilerOptions": { "noEmit": true, "allowImportingTsExtensions": true },
   "include": ["next-env.d.ts", "app/**/*.ts", "app/**/*.tsx"],
   "exclude": ["node_modules", "worker", "db", "examples", "tests"]
 }

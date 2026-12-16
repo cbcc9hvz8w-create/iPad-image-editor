@@ -1,12 +1,11 @@
-const APP_VERSION = "v1.9.13"; // build:version
+const APP_VERSION = "v1.10.1"; // build:version
 const CACHE_PREFIX = "snapcanvas-shell-";
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const META_CACHE = "snapcanvas-update-meta";
 const SELECTED_KEY = "./__selected_shell__";
 const PRECACHE = [
-  "./.nojekyll",
-  "./assets/pages-BkhbxAw0.js",
-  "./assets/pages-C6WkLkki.css",
+  "./assets/pages-Dh4qX6WJ.js",
+  "./assets/pages-DqBvBQfF.css",
   "./favicon.svg",
   "./icons/app-icon.svg",
   "./icons/apple-touch-icon.png",
@@ -46,7 +45,13 @@ self.addEventListener("install", (event) => {
     const cache = await caches.open(CACHE_NAME);
     // addAll is atomic from the update flow's point of view: a failed install
     // never replaces the currently active worker or selected stable cache.
-    await cache.addAll(PRECACHE);
+    // The old index may still be fresh in the HTTP cache during an upgrade.
+    await cache.addAll(PRECACHE.map((path) => new Request(path, { cache: "reload" })));
+    const html = await (await cache.match("./index.html")).text();
+    if (PRECACHE.some((path) => path.startsWith("./assets/") && !html.includes(path))) {
+      await caches.delete(CACHE_NAME);
+      throw new Error("Waiting for matching HTML and assets");
+    }
     // Once every required file is safely cached, activate the complete release
     // without leaving iPad users on an older waiting worker.
     await self.skipWaiting();
@@ -82,11 +87,14 @@ self.addEventListener("activate", (event) => {
     await self.clients.claim();
     if (upgraded) {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      await Promise.all(windows.map((client) => {
+      // A navigation controlled by this worker waits for activation. Do not
+      // block activation on its response, or the update can stall on iPad.
+      for (const client of windows) {
         const url = new URL(client.url);
+        if (!url.href.startsWith(self.registration.scope)) continue;
         url.searchParams.set("updated", APP_VERSION);
-        return client.navigate(url.href).catch(() => null);
-      }));
+        void client.navigate(url.href).catch(() => null);
+      }
     }
   })());
 });
@@ -102,15 +110,9 @@ async function navigationResponse(request, forceRollback) {
     const previous = await previousCacheName();
     if (previous && await selectCache(previous)) selected = previous;
   }
-  if (selected !== CACHE_NAME) return (await cachedIndex(selected)) ?? Response.error();
-  const cache = await caches.open(selected);
-  try {
-    const response = await fetch(request, { cache: "no-store" });
-    if (response.ok) await cache.put("./index.html", response.clone());
-    return response;
-  } catch {
-    return (await cachedIndex(selected)) ?? Response.error();
-  }
+  // Always load the HTML matching this installed set of hashed assets.
+  // The page checks for a newer worker separately, including on launch.
+  return (await cachedIndex(selected)) ?? fetch(request);
 }
 
 async function assetResponse(request) {

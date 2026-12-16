@@ -1,3 +1,4 @@
+import { resizeCrop } from "./resample.ts";
 export type Crop = { x: number; y: number; w: number; h: number };
 export type Transform = { x: number; y: number; scale: number; rotation: number; flipX: boolean; flipY: boolean; straighten: number };
 export type Filters = { brightness: number; contrast: number; grayscale: number; saturation: number; invert: boolean; sharpen: number };
@@ -11,6 +12,7 @@ export type OutputSettings = {
   suffix: string;
 };
 export type EditState = {
+  preserveEdges?: boolean;
   crop: Crop;
   outputWidth: number;
   outputHeight: number;
@@ -36,9 +38,12 @@ export const DEFAULT_OUTPUT: OutputSettings = {
   filenameMode: "suffix", suffix: "edited",
 };
 
-export function createInitialEdit(width: number, height: number, recent?: Partial<OutputSettings>): EditState {
+export function createInitialEdit(width: number, height: number, recent?: Partial<OutputSettings>, crop: Crop = FULL_CROP): EditState {
   return {
-    crop: { ...FULL_CROP }, outputWidth: width, outputHeight: height, lockAspect: true,
+    crop: { ...crop },
+    outputWidth: Math.max(1, Math.round(width * crop.w)),
+    outputHeight: Math.max(1, Math.round(height * crop.h)),
+    lockAspect: true,
     transform: { ...DEFAULT_TRANSFORM }, filters: { ...DEFAULT_FILTERS },
     output: { ...DEFAULT_OUTPUT, ...recent },
   };
@@ -46,6 +51,21 @@ export function createInitialEdit(width: number, height: number, recent?: Partia
 
 export function cloneEdit(edit: EditState): EditState {
   return JSON.parse(JSON.stringify(edit)) as EditState;
+}
+
+export function flattenCanvasScaleToPixels(edit: EditState): EditState {
+  const rawScale = Number.isFinite(edit.transform.scale) ? edit.transform.scale : 1;
+  const scale = Math.max(0.01, rawScale);
+  const hasCanvasPlacement = Math.abs(edit.transform.x) > 0.0001
+    || Math.abs(edit.transform.y) > 0.0001
+    || Math.abs(scale - 1) > 0.0001;
+  if (!hasCanvasPlacement) return edit;
+  return {
+    ...edit,
+    outputWidth: Math.max(1, Math.round(edit.outputWidth * scale)),
+    outputHeight: Math.max(1, Math.round(edit.outputHeight * scale)),
+    transform: { ...edit.transform, x: 0, y: 0, scale: 1 },
+  };
 }
 
 export function dimensionsForLongEdge(longEdge: number, aspect: number) {
@@ -77,15 +97,27 @@ function extractExif(buffer: ArrayBuffer): Uint8Array | null {
 }
 
 export async function loadImageFile(file: File): Promise<SourceImage> {
-  const [buffer] = await Promise.all([file.arrayBuffer()]);
+  if (file.size <= 0) throw new DOMException("画像ファイルが空です", "NotReadableError");
+  // EXIF is stored near the beginning of JPEG files. Reading only the header
+  // prevents large source images from being copied into memory in full.
+  const buffer = await file.slice(0, Math.min(file.size, 2 * 1024 * 1024)).arrayBuffer();
   const url = URL.createObjectURL(file);
   const image = new Image();
   image.decoding = "async";
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error("画像を読み込めませんでした"));
-    image.src = url;
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new DOMException("画像を読み込めませんでした", "NotSupportedError"));
+      image.src = url;
+    });
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+  if (!Number.isFinite(image.naturalWidth) || !Number.isFinite(image.naturalHeight) || image.naturalWidth <= 0 || image.naturalHeight <= 0) {
+    URL.revokeObjectURL(url);
+    throw new DOMException("画像データが不正です", "NotSupportedError");
+  }
   return { file, image, width: image.naturalWidth, height: image.naturalHeight, url, exif: extractExif(buffer) };
 }
 
@@ -95,30 +127,131 @@ function applySharpen(canvas: HTMLCanvasElement, amount: number) {
   if (!ctx) return;
   const width = canvas.width;
   const height = canvas.height;
-  if (width * height > 18_000_000) return;
-  const source = ctx.getImageData(0, 0, width, height);
-  const out = ctx.createImageData(width, height);
-  out.data.set(source.data);
-  const s = source.data;
-  const d = out.data;
   const strength = Math.min(1, amount / 100);
   const center = 1 + 4 * strength;
-  for (let y = 1; y < height - 1; y += 1) {
-    for (let x = 1; x < width - 1; x += 1) {
-      const i = (y * width + x) * 4;
-      for (let c = 0; c < 3; c += 1) {
-        d[i + c] = Math.max(0, Math.min(255,
-          s[i + c] * center - strength * (s[i - 4 + c] + s[i + 4 + c] + s[i - width * 4 + c] + s[i + width * 4 + c])));
+  const tileHeight = Math.max(32, Math.min(384, Math.floor(2_000_000 / Math.max(1, width))));
+  let previousOriginalRow: Uint8ClampedArray | null = null;
+  for (let writeTop = 0; writeTop < height; writeTop += tileHeight) {
+    const writeHeight = Math.min(tileHeight, height - writeTop);
+    const readTop = Math.max(0, writeTop - 1);
+    const readBottom = Math.min(height, writeTop + writeHeight + 1);
+    const source = ctx.getImageData(0, readTop, width, readBottom - readTop);
+    if (previousOriginalRow && writeTop > 0) source.data.set(previousOriginalRow, 0);
+    const finalWrittenLocalRow = writeTop - readTop + writeHeight - 1;
+    previousOriginalRow = source.data.slice(finalWrittenLocalRow * width * 4, (finalWrittenLocalRow + 1) * width * 4);
+    const out = new ImageData(new Uint8ClampedArray(source.data), width, source.height);
+    const s = source.data;
+    const d = out.data;
+    const localStart = writeTop - readTop;
+    const localEnd = localStart + writeHeight;
+    for (let y = Math.max(1, localStart); y < Math.min(source.height - 1, localEnd); y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const i = (y * width + x) * 4;
+        for (let c = 0; c < 3; c += 1) {
+          d[i + c] = Math.max(0, Math.min(255,
+            s[i + c] * center - strength * (s[i - 4 + c] + s[i + 4 + c] + s[i - width * 4 + c] + s[i + width * 4 + c])));
+        }
+      }
+    }
+    ctx.putImageData(out, 0, readTop, 0, localStart, width, writeHeight);
+  }
+}
+
+export function contentBoundsFromRgba(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  threshold = 26,
+): Crop {
+  if (width < 3 || height < 3 || pixels.length < width * height * 4) return { ...FULL_CROP };
+  const cornerSize = Math.max(1, Math.min(8, Math.floor(Math.min(width, height) * 0.03)));
+  const corners = [[0, 0], [width - cornerSize, 0], [0, height - cornerSize], [width - cornerSize, height - cornerSize]];
+  let red = 0; let green = 0; let blue = 0; let alpha = 0; let samples = 0;
+  for (const [startX, startY] of corners) {
+    for (let y = startY; y < startY + cornerSize; y += 1) {
+      for (let x = startX; x < startX + cornerSize; x += 1) {
+        const index = (y * width + x) * 4;
+        red += pixels[index]; green += pixels[index + 1]; blue += pixels[index + 2]; alpha += pixels[index + 3]; samples += 1;
       }
     }
   }
-  ctx.putImageData(out, 0, 0);
+  const background = [red / samples, green / samples, blue / samples, alpha / samples];
+  const differs = (x: number, y: number) => {
+    const index = (y * width + x) * 4;
+    if (pixels[index + 3] < 16 && background[3] < 16) return false;
+    return Math.max(
+      Math.abs(pixels[index] - background[0]),
+      Math.abs(pixels[index + 1] - background[1]),
+      Math.abs(pixels[index + 2] - background[2]),
+      Math.abs(pixels[index + 3] - background[3]),
+    ) > threshold;
+  };
+  const minimumRowPixels = Math.max(2, Math.round(width * 0.012));
+  const minimumColumnPixels = Math.max(2, Math.round(height * 0.012));
+  let top = 0; let bottom = height - 1; let left = 0; let right = width - 1;
+  const rowHasContent = (y: number) => {
+    let count = 0;
+    for (let x = 0; x < width; x += 1) if (differs(x, y) && ++count >= minimumRowPixels) return true;
+    return false;
+  };
+  const columnHasContent = (x: number) => {
+    let count = 0;
+    for (let y = top; y <= bottom; y += 1) if (differs(x, y) && ++count >= minimumColumnPixels) return true;
+    return false;
+  };
+  while (top < bottom && !rowHasContent(top)) top += 1;
+  while (bottom > top && !rowHasContent(bottom)) bottom -= 1;
+  while (left < right && !columnHasContent(left)) left += 1;
+  while (right > left && !columnHasContent(right)) right -= 1;
+  const detectedWidth = right - left + 1;
+  const detectedHeight = bottom - top + 1;
+  if (detectedWidth < width * 0.08 || detectedHeight < height * 0.08) return { ...FULL_CROP };
+  if (left <= 1 && top <= 1 && right >= width - 2 && bottom >= height - 2) return { ...FULL_CROP };
+  return { x: left / width, y: top / height, w: detectedWidth / width, h: detectedHeight / height };
+}
+
+export function detectContentCrop(source: SourceImage, maxEdge = 512): Crop {
+  const scale = Math.min(1, maxEdge / Math.max(source.width, source.height));
+  const width = Math.max(1, Math.round(source.width * scale));
+  const height = Math.max(1, Math.round(source.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width; canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return { ...FULL_CROP };
+  context.drawImage(source.image, 0, 0, width, height);
+  const bounds = contentBoundsFromRgba(context.getImageData(0, 0, width, height).data, width, height);
+  canvas.width = 0;
+  return bounds;
+}
+
+// Preview stays fast with native canvas drawing. Export samples the crop
+// directly from the original, never from the preview or a previous export.
+async function renderExport(source: SourceImage, edit: EditState, width: number, height: number, signal?: AbortSignal) {
+  const jpegBackground = edit.output.format === "image/jpeg";
+  const { crop, transform, filters } = edit;
+  const sx = Math.round(crop.x * source.width), sy = Math.round(crop.y * source.height);
+  const sw = Math.min(source.width - sx, Math.max(1, Math.round(crop.w * source.width)));
+  const sh = Math.min(source.height - sy, Math.max(1, Math.round(crop.h * source.height)));
+  if (width * height > 64_000_000 || Math.max(width, height) > 32767) throw Error("Canvas size");
+  // Use native drawing for 1:1, or when extreme aspect changes would
+  // require more than 32 MB of cached scanlines.
+  if ((sw === width && sh === height) || width * Math.ceil(6 * Math.max(1, sh / height) + 1) > 2_000_000) {
+    return renderCanvas(source, edit, { width, height, jpegBackground });
+  }
+  const scaled = await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal);
+  if (!jpegBackground && JSON.stringify(transform) === JSON.stringify(DEFAULT_TRANSFORM)
+      && JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS)) return scaled;
+  try {
+    return renderCanvas(source, edit, { width, height, jpegBackground, scaled });
+  } finally {
+    scaled.width = 0;
+  }
 }
 
 export function renderCanvas(
   source: SourceImage,
   edit: EditState,
-  options: { before?: boolean; maxEdge?: number; width?: number; height?: number; jpegBackground?: boolean } = {},
+  options: { before?: boolean; maxEdge?: number; width?: number; height?: number; jpegBackground?: boolean; scaled?: HTMLCanvasElement } = {},
 ): HTMLCanvasElement {
   const before = Boolean(options.before);
   let targetW = options.width ?? (before ? source.width : edit.outputWidth);
@@ -160,7 +293,8 @@ export function renderCanvas(
   ctx.rotate(((t.rotation + t.straighten) * Math.PI) / 180);
   ctx.scale(t.scale * (t.flipX ? -1 : 1), t.scale * (t.flipY ? -1 : 1));
   ctx.filter = `brightness(${f.brightness}%) contrast(${f.contrast}%) grayscale(${f.grayscale}%) saturate(${f.saturation}%) invert(${f.invert ? 100 : 0}%)`;
-  ctx.drawImage(source.image, sx, sy, sw, sh, -canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height);
+  if (options.scaled) ctx.drawImage(options.scaled, -canvas.width / 2, -canvas.height / 2);
+  else ctx.drawImage(source.image, sx, sy, sw, sh, -canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height);
   ctx.restore();
   if (f.sharpen > 0) applySharpen(canvas, f.sharpen);
   return canvas;
@@ -202,13 +336,15 @@ function insertExif(jpeg: Blob, exif: Uint8Array): Promise<Blob> {
 
 export type ExportResult = { blob: Blob; width: number; height: number; quality: number; targetMet: boolean };
 
-export async function exportEdited(source: SourceImage, edit: EditState): Promise<ExportResult> {
+export async function exportEdited(source: SourceImage, edit: EditState, signal?: AbortSignal): Promise<ExportResult> {
   const isJpeg = edit.output.format === "image/jpeg";
   let width = edit.outputWidth;
   let height = edit.outputHeight;
   let quality = edit.output.quality;
   let blob: Blob;
-  let canvas = renderCanvas(source, edit, { width, height, jpegBackground: isJpeg });
+  let canvas = await renderExport(source, edit, width, height, signal);
+  width = canvas.width;
+  height = canvas.height;
   blob = await canvasBlob(canvas, edit.output.format, quality);
   const target = isJpeg ? edit.output.targetBytes : 0;
 
@@ -229,11 +365,15 @@ export async function exportEdited(source: SourceImage, edit: EditState): Promis
       const factor = Math.max(0.55, Math.sqrt(target / blob.size) * 0.94);
       width = Math.max(64, Math.round(width * factor));
       height = Math.max(64, Math.round(height * factor));
-      canvas = renderCanvas(source, edit, { width, height, jpegBackground: true });
+      canvas.width = 0;
+      canvas = await renderExport(source, edit, width, height, signal);
+      width = canvas.width;
+      height = canvas.height;
       blob = await canvasBlob(canvas, "image/jpeg", 0.55);
       quality = 0.55;
     }
   }
+  canvas.width = 0;
   if (isJpeg && edit.output.exif === "keep" && source.exif) blob = await insertExif(blob, source.exif);
   return { blob, width, height, quality, targetMet: target === 0 || blob.size <= target };
 }

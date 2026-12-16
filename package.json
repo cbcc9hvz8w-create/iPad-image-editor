@@ -7,6 +7,9 @@
   },
   "scripts": {
     "dev": "vinext dev",
+    "build:pages": "node src/build-pages.mjs",
+    "package:pages": "node src/package-pages.mjs",
+    "check:pages": "tsc --noEmit --strict --jsx react-jsx --target es2022 --moduleResolution bundler --module esnext --skipLibCheck --allowImportingTsExtensions src/main.tsx",
     "build": "vinext build",
     "start": "vinext start",
     "test": "node --experimental-strip-types --test tests/image-utils.test.ts",

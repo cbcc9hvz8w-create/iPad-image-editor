@@ -1,6 +1,14 @@
-# SnapCanvas v1.6.0
+# SnapCanvas v1.10.1
 
 iPadで保存済み画像をすばやく整え、Goodnotesなどへ渡すための完全オフライン画像編集PWAです。画像処理はブラウザ内で完結し、画像をサーバーへ送信しません。
+
+## v1.10.1の変更
+
+- ホーム画面または編集画面で「画像を貼り付け」をタップします。Safariの確認が出たら「ペースト」を選びます。外付けキーボードでは⌘Vも使えます。直接読み取れない場合は表示された欄を長押ししてください。
+- 画像データをコピーしてください。URLだけでは取り込めません。編集中に貼り付けると新しい画像に切り替わり、それまでの自動保存を置き換えます。必要な編集は先に書き出してください。
+- 貼り付けた画像は余白と透明部分を保持して開きます。余白を取りたい場合は「解像度」の「背景を再検出」を使います。写真やファイルの読み込みでは従来通り外周を自動検出します。
+- 縮小と拡大は通常、元画像からLanczos-3で処理します。縦横比が極端で作業メモリが大きくなる場合はブラウザ標準の高品質変換を使います。プレビューは操作中に簡易表示されます。
+- 貼り付け時の初期出力はPNGです。元画像が残る作業中は「解像度」で「オリジナル」を選ぶと切り抜き範囲の元の画素数に戻せます。縮小したファイルを再び開いても失われた情報は戻りません。生成AIによる細部の補完は行いません。
 
 ## v1.6.0の変更
 
@@ -65,17 +73,13 @@ iPadのWebアプリには、確認なしで写真ライブラリへ直接書き�
 
 ## GitHub Pagesへ手動公開する場合
 
-`github-dist`フォルダの中身だけを、GitHubリポジトリのルートへアップロードします。GitHubで **Settings → Pages** を開き、次のように設定します。
+配布ZIPを解凍し、`SnapCanvas-v1.10.1`フォルダの中身だけを、GitHubリポジトリのルートへアップロードします。GitHubで **Settings → Pages** を開き、次のように設定します。
 
 - Source: `Deploy from a branch`
 - Branch: `main`
 - Folder: `/(root)`
 
 保存後、同じ画面に表示される **Visit site** からアプリを開けます。リポジトリ直下に`index.html`が見えていることを確認してください。
-
-## GitHub Actionsで自動公開する場合
-
-ソース一式をアップロードし、**Settings → Pages → Source** を`GitHub Actions`に設定します。`.github/workflows/pages.yml`が、mainブランチの更新ごとにiPad用PWAをビルドして公開します。
 
 ## リリース名の統一ルール
 
@@ -93,16 +97,18 @@ Node.js 22.13以降とpnpm 11.19以降を使用します。
 ```bash
 corepack enable
 pnpm install
-pnpm dev
+pnpm check:pages
+pnpm test
 ```
 
 GitHub Pages用の静的ファイルを作る場合：
 
 ```bash
 pnpm build:pages
+pnpm package:pages
 ```
 
-生成先は`github-dist`です。
+`build:pages`でルート直下のHTMLとService Worker、assetsを更新します。`package:pages`でリポジトリの隣に`SnapCanvas-v1.10.1`フォルダを作ります。初回はHTTPSまたはlocalhostから起動してください。
 
 ## 主な機能
 
