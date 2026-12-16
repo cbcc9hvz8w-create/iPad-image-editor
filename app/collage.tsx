@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { canvasBlob, type SourceImage } from "./image-utils";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { canvasBlob, loadImageFile, type SourceImage } from "./image-utils";
+import { PasteButton } from "./paste";
 
 function arrange(images: SourceImage[]) {
-  const columns = Math.ceil(Math.sqrt(images.length));
-  const rows = Math.ceil(images.length / columns);
+  const columns = Math.max(1, Math.ceil(Math.sqrt(images.length)));
+  const rows = Math.max(1, Math.ceil(images.length / columns));
   const width = 1600, height = Math.max(900, Math.round(width * rows / columns));
   const cw = width / columns, ch = height / rows;
   const layers = images.map((source, index) => {
@@ -14,6 +15,23 @@ function arrange(images: SourceImage[]) {
     };
   });
   return { width, height, layers };
+}
+
+// When the grid changes, keep each image's drag offset and zoom relative
+// to its cell. A new paste should not undo manual adjustments.
+function reflow(old: ReturnType<typeof arrange>, sources: SourceImage[]) {
+  const previous = arrange(old.layers.map(layer => layer.source));
+  const next = arrange(sources);
+  for (const layer of next.layers) {
+    const index = old.layers.findIndex(item => item.source === layer.source);
+    if (index < 0) continue;
+    const before = previous.layers[index], moved = old.layers[index];
+    const ratio = layer.width / before.width;
+    layer.x += (moved.x - before.x) * ratio;
+    layer.y += (moved.y - before.y) * ratio;
+    layer.scale = moved.scale;
+  }
+  return next;
 }
 
 function draw(canvas: HTMLCanvasElement, layout: ReturnType<typeof arrange>, selected?: number) {
@@ -40,13 +58,58 @@ export function Collage({ images, close, finish, fail }: {
   const [layout, setLayout] = useState(() => arrange(images));
   const [selected, setSelected] = useState(images.length - 1);
   const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [notice, setNotice] = useState("");
+  const picker = useRef<HTMLInputElement>(null);
+  const owned = useRef(new Set(images));
+  const pending = useRef(false);
+  const count = layout.layers.length;
+  const busy = saving || adding;
   const canvas = useRef<HTMLCanvasElement>(null);
   const points = useRef(new Map<number, { x: number; y: number }>()).current;
 
   useEffect(() => { if (canvas.current) draw(canvas.current, layout, selected); }, [layout, selected]);
-  useEffect(() => () => images.forEach(image => URL.revokeObjectURL(image.url)), [images]);
+  useEffect(() => {
+    const sources = owned.current;
+    return () => sources.forEach(image => URL.revokeObjectURL(image.url));
+  }, []);
+
+  async function add(files: File[]) {
+    if (pending.current || !files.length) return;
+    pending.current = true;
+    setAdding(true);
+    setNotice("");
+    points.clear();
+    const loaded: SourceImage[] = [];
+    try {
+      for (const file of files) loaded.push(await loadImageFile(file));
+      const next = reflow(layout, [...layout.layers.map(layer => layer.source), ...loaded]);
+      loaded.forEach(image => owned.current.add(image));
+      setLayout(next);
+      setSelected(next.layers.length - 1);
+    } catch (error) {
+      loaded.forEach(image => URL.revokeObjectURL(image.url));
+      fail(error);
+    } finally {
+      pending.current = false;
+      setAdding(false);
+    }
+  }
+
+  function remove() {
+    const source = layout.layers[selected]?.source;
+    if (!source || busy) return;
+    points.clear();
+    setLayout(reflow(layout, layout.layers.filter(layer => layer.source !== source).map(layer => layer.source)));
+    setSelected(Math.min(selected, count - 2));
+    owned.current.delete(source);
+    URL.revokeObjectURL(source.url);
+    setNotice("");
+  }
 
   function pointer(event: PointerEvent<HTMLCanvasElement>) {
+    if (busy) return;
+    setNotice("");
     const rect = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - rect.left) * layout.width / rect.width;
     const y = (event.clientY - rect.top) * layout.height / rect.height;
@@ -79,32 +142,66 @@ export function Collage({ images, close, finish, fail }: {
     }) }));
   }
 
-  async function save() {
-    setSaving(true);
+  async function renderPng() {
+    const result = document.createElement("canvas");
     try {
-      const result = document.createElement("canvas");
       draw(result, layout);
-      const blob = await canvasBlob(result, "image/png", 1);
-      await finish(new File([blob], "SnapCanvas-collage.png", { type: blob.type }));
-    } catch (error) {
-      fail(error);
+      return await canvasBlob(result, "image/png", 1);
     } finally {
+      result.width = 0;
+    }
+  }
+
+  async function save(copy: boolean) {
+    if (pending.current || count < 2) return;
+    pending.current = true;
+    setSaving(true);
+    setNotice("");
+    try {
+      if (copy) {
+        // Keep the clipboard write in the original iPad tap gesture.
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": renderPng() })]);
+        setNotice("1枚の画像としてコピーしました");
+      } else {
+        const blob = await renderPng();
+        await finish(new File([blob], "SnapCanvas-collage.png", { type: blob.type }));
+      }
+    } catch (error) {
+      if (copy) setNotice("コピーできません。「この並びで編集」から保存できます");
+      else fail(error);
+    } finally {
+      pending.current = false;
       setSaving(false);
     }
   }
 
-  return <main className="editor-shell">
+  return <main className="editor-shell collage-editor">
     <header className="topbar">
-      <button className="icon-button back-button" aria-label="並べる操作をやめる" disabled={saving} onClick={close}>‹</button>
-      <div className="size-pill"><small>透明背景の合成キャンバス</small><strong>{layout.width} × {layout.height} px</strong></div>
-      <button className="done-button" style={{justifySelf:"end"}} onClick={save} disabled={saving}>この並びで編集</button>
+      <button className="icon-button back-button" aria-label="並べる操作をやめる" disabled={busy} onClick={close}>‹</button>
+      <div className="size-pill"><small>画像を並べる</small><strong>{count}枚</strong></div>
+      <button className="done-button" style={{justifySelf:"end"}} onClick={() => save(false)} disabled={busy || count < 2}>この並びで編集</button>
     </header>
     <section className="workspace"><div className="stage">
-      <div className="canvas-wrap collage-canvas-wrap" style={{aspectRatio: String(layout.width / layout.height)}}>
+      {!count && <div className="collage-intro">
+        <strong>コピーした画像を貼り付け</strong>
+        <p>画像をコピーするたびに、下の「貼り付け」を押してください。写真からも追加できます。</p>
+      </div>}
+      <div className="canvas-wrap collage-canvas-wrap" style={{display: count ? "grid" : "none", aspectRatio: String(layout.width / layout.height), "--canvas-ratio": layout.width / layout.height} as CSSProperties}>
         <canvas ref={canvas} aria-label="複数画像を並べるキャンバス" onPointerDown={pointer} onPointerMove={pointer} onPointerUp={pointer} onPointerCancel={pointer}/>
       </div>
-      <div className="stage-status">画像をタップして選択・1本指で移動・2本指で拡縮</div>
+      <div className="stage-status" role="status">{notice || (count === 0 ? "キーボードでは ⌘V" : count === 1 ? "次の画像をコピーして貼り付けてください" : "1本指で移動・2本指で拡縮")}</div>
     </div></section>
-    {saving && <div className="loading-overlay">合成画像を準備中…</div>}
+    <footer className="collage-tools">
+      <PasteButton label="貼り付け" disabled={busy} onImages={add} />
+      <button disabled={busy} onClick={() => picker.current?.click()}>写真を追加</button>
+      <input ref={picker} hidden type="file" accept="image/*" multiple onChange={event => {
+        const files = Array.from(event.target.files ?? []);
+        event.target.value = "";
+        void add(files);
+      }}/>
+      <button disabled={busy || selected < 0} onClick={remove}>選択を削除</button>
+      <button className="collage-copy" disabled={busy || count < 2} onClick={() => save(true)}>1枚にしてコピー</button>
+    </footer>
+    {busy && <div className="loading-overlay">{adding ? "画像を追加中…" : "合成画像を準備中…"}</div>}
   </main>;
 }

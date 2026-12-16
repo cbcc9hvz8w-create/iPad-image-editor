@@ -1918,3 +1918,32 @@ fieldset input[type="number"],
   background: var(--accent); color: white; font-size: 13px; font-weight: 700;
   border: 0; border-radius: 12px; margin-top: 8px; width: 100%; min-height: 44px;
 }
+.collage-action small { display: block; margin-top: 2px; color: #526789; font-size: 12px; }
+.collage-editor .stage { grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding-bottom: 52px; }
+.collage-editor .collage-canvas-wrap { min-width: 0; min-height: 0; }
+.collage-editor .collage-canvas-wrap canvas { position: absolute; inset: 0; max-height: 100%; }
+.collage-editor .topbar { grid-template-columns: minmax(48px,1fr) auto minmax(max-content,1fr); }
+.collage-editor .stage-status { max-width: 95%; white-space: normal; text-align: center; }
+.collage-intro {
+  width: min(360px, 100%); padding: 24px;
+  text-align: center; background: #ffffffef; border-radius: 22px;
+}
+.collage-intro p { color: #526078; line-height: 1.65; font-size: 14px; margin: 8px 0 0; }
+.collage-tools {
+  display: flex; justify-content: center; gap: 10px;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); background: white;
+}
+.collage-tools > button {
+  border: 0; border-radius: 14px; background: #eef2f7; color: var(--ink);
+  min-height: 48px; padding: 0 18px; margin: 0; width: auto; font-size: 15px; font-weight: 700;
+}
+.collage-tools .paste-action { background: var(--accent); color: white; }
+.collage-tools .collage-copy { background: #e6efff; color: #164da6; }
+.collage-editor button:disabled { opacity: .42; }
+@media (max-width: 620px) {
+  .collage-tools { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; padding-top: 7px; }
+  .collage-tools > button { min-height: 44px; padding: 0 4px; font-size: 14px; }
+  .collage-editor .done-button { font-size: 13px; padding-inline: 9px; }
+  .collage-editor .stage-status { bottom: 5px; width: max-content; }
+  .collage-intro { padding: 14px; }
+}

@@ -133,7 +133,6 @@ export default function Home() {
   const [rollbackAvailable, setRollbackAvailable] = useState(false);
 
   const [collage, setCollage] = useState<SourceImage[] | null>(null);
-  const collageInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const multiPhotoInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -307,23 +306,24 @@ export default function Home() {
     } finally { operationRef.current = false; setBusy(false); }
   }, [refreshStorageInfo, showToast]);
 
-  const pasteImage = useCallback((file: File) => { void openFiles([file], true); }, [openFiles]);
-
-  async function openCollage(event: ChangeEvent<HTMLInputElement>) {
-    const images = Array.from(event.currentTarget.files ?? []).filter(isLikelyImage);
-    event.currentTarget.value = "";
-    if (images.length < 2) return setIssue(issueFor("unsupported", "並べるには画像を2枚以上選んでください"));
+  const pasteImages = useCallback(async (files: File[]) => {
+    if (files.length === 1) return openFiles(files, true);
+    if (!files.length || operationRef.current) return;
+    operationRef.current = true;
     setBusy(true);
     const loaded: SourceImage[] = [];
     try {
-      for (const image of images) loaded.push(await loadImageFile(image));
+      for (const file of files) loaded.push(await loadImageFile(file));
       setIssue(null);
       setCollage(loaded);
     } catch (error) {
       loaded.forEach(image => URL.revokeObjectURL(image.url));
       setIssue(classifyError(error));
-    } finally { setBusy(false); }
-  }
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }, [openFiles]);
 
   const onFileSelection = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(event.currentTarget.files || []);
@@ -991,13 +991,12 @@ export default function Home() {
             <span>写真を1枚選ぶ</span><small>通常はこちら</small>
           </button>
           <button className="secondary-action" onClick={() => multiPhotoInput.current?.click()} disabled={busy}>複数画像を選ぶ</button>
-          <button className="secondary-action collage-action" onClick={() => collageInput.current?.click()} disabled={busy}>複数画像を並べて1枚にする</button>
+          <button className="secondary-action collage-action" onClick={() => { setIssue(null); setCollage([]); }} disabled={busy}>複数画像を並べて1枚にする<small>貼り付け・写真</small></button>
           <button className="secondary-action" onClick={() => fileInput.current?.click()} disabled={busy}>ファイルから1枚選ぶ</button>
-          <PasteButton disabled={busy} onImage={pasteImage} />
+          <PasteButton disabled={busy} onImages={pasteImages} />
           {hasSavedWorkspace && <button className="secondary-action resume-action" onClick={() => void restoreSavedWorkspace(true)} disabled={busy}>最後の作業を再開</button>}
           <input ref={photoInput} hidden type="file" accept="image/*" onChange={onFileSelection} />
           <input ref={multiPhotoInput} hidden type="file" accept="image/*" multiple onChange={onFileSelection} />
-          <input ref={collageInput} hidden type="file" accept="image/*" multiple onChange={openCollage} />
           <input ref={fileInput} hidden type="file" accept="image/*" onChange={onFileSelection} />
           <p className="privacy-note"><span className="privacy-dot" />画像は端末の外へ送信されません</p>
           <div className="offline-badge">通信・広告・アカウントなし</div>
@@ -1049,7 +1048,7 @@ export default function Home() {
         <div className="header-navigation">
           <button className="icon-button back-button" aria-label="トップ画面へ戻る" onClick={() => void returnHome()}>‹</button>
           <button className="change-photo-button" onClick={() => photoInput.current?.click()} disabled={busy}>写真を選び直す</button>
-          <PasteButton compact disabled={busy || saveOpen || moreOpen || helpOpen} onImage={pasteImage}/>
+          <PasteButton compact disabled={busy || saveOpen || moreOpen || helpOpen} onImages={pasteImages}/>
         </div>
         <div className="size-pill"><small>画像サイズ{tool === "crop" ? "（枠）" : scaled ? "（拡縮後）" : ""}</small><strong>{statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px</strong><span className={`save-state ${saveStatus}`}>{saveStatus === "saving" ? "保存中" : saveStatus === "error" ? "未保存" : "自動保存済み"}</span></div>
         <div className="top-actions">

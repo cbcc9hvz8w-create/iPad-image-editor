@@ -1,6 +1,12 @@
-# SnapCanvas v1.14.0
+# SnapCanvas v1.15.0
 
 iPadで保存済み画像をすばやく整え、Goodnotesなどへ渡すための完全オフライン画像編集PWAです。画像処理はブラウザ内で完結し、画像をサーバーへ送信しません。
+
+## v1.15.0の変更
+
+- 「複数画像を並べて1枚にする」から「貼り付け」を押すと、コピーした画像を順番に追加できます。⌘Vや、クリップボードから複数の画像が渡された場合の一括追加にも対応します。
+- 追加した画像をタップして移動・拡縮・削除できます。「1枚にしてコピー」で選択枠のないPNGを直接コピーできます。幅や高さを変える場合は「この並びで編集」から「画像サイズ」を選びます。
+- 並べている途中の画像は一時的なものです。アプリを終了する前にコピーまたは編集に進んでください。
 
 ## v1.14.0の変更
 
@@ -79,7 +85,7 @@ iPadのWebアプリには、確認なしで写真ライブラリへ直接書き�
 
 ## GitHub Pagesへ手動公開する場合
 
-配布ZIPを解凍し、`SnapCanvas-v1.14.0`フォルダの中身だけを、GitHubリポジトリのルートへアップロードします。GitHubで **Settings → Pages** を開き、次のように設定します。
+配布ZIPを解凍し、`SnapCanvas-v1.15.0`フォルダの中身だけを、GitHubリポジトリのルートへアップロードします。GitHubで **Settings → Pages** を開き、次のように設定します。
 
 - Source: `Deploy from a branch`
 - Branch: `main`
@@ -114,7 +120,7 @@ pnpm build:pages
 pnpm package:pages
 ```
 
-`build:pages`でルート直下のHTMLとService Worker、assetsを更新します。`package:pages`でリポジトリの隣に`SnapCanvas-v1.14.0`フォルダを作ります。初回はHTTPSまたはlocalhostから起動してください。
+`build:pages`でルート直下のHTMLとService Worker、assetsを更新します。`package:pages`でリポジトリの隣に`SnapCanvas-v1.15.0`フォルダを作ります。初回はHTTPSまたはlocalhostから起動してください。
 
 ## 主な機能
 
