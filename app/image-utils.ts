@@ -1,3 +1,4 @@
+import { resizeCrop } from "./resample.ts";
 export type Crop = { x: number; y: number; w: number; h: number };
 export type Transform = { x: number; y: number; scale: number; rotation: number; flipX: boolean; flipY: boolean; straighten: number };
 export type Filters = { brightness: number; contrast: number; grayscale: number; saturation: number; invert: boolean; sharpen: number };
@@ -226,7 +227,7 @@ export function detectContentCrop(source: SourceImage, maxEdge = 512): Crop {
 export function renderCanvas(
   source: SourceImage,
   edit: EditState,
-  options: { before?: boolean; maxEdge?: number; width?: number; height?: number } = {},
+  options: { before?: boolean; maxEdge?: number; width?: number; height?: number; scaled?: HTMLCanvasElement } = {},
 ): HTMLCanvasElement {
   const before = Boolean(options.before);
   let targetW = options.width ?? (before ? source.width : edit.outputWidth);
@@ -263,7 +264,8 @@ export function renderCanvas(
   ctx.rotate(((t.rotation + t.straighten) * Math.PI) / 180);
   ctx.scale(t.scale * (t.flipX ? -1 : 1), t.scale * (t.flipY ? -1 : 1));
   ctx.filter = `brightness(${f.brightness}%) contrast(${f.contrast}%) grayscale(${f.grayscale}%) saturate(${f.saturation}%) invert(${f.invert ? 100 : 0}%)`;
-  ctx.drawImage(source.image, sx, sy, sw, sh, -canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height);
+  if (options.scaled) ctx.drawImage(options.scaled, -canvas.width / 2, -canvas.height / 2);
+  else ctx.drawImage(source.image, sx, sy, sw, sh, -canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height);
   ctx.restore();
   if (f.sharpen > 0) applySharpen(canvas, f.sharpen);
   return canvas;
@@ -275,55 +277,39 @@ export function canvasBlob(canvas: HTMLCanvasElement, type: "image/png" | "image
 
 export type ExportResult = { blob: Blob; width: number; height: number; quality: number; targetMet: boolean };
 
-// Write PNG physical pixel density without recompressing any image data.
-// A reader that respects pHYs can use the requested size at 96 CSS px/in.
-export async function withDensity(png: Blob, scaleX: number, scaleY: number) {
-  const chunk = new Uint8Array(21);
-  const view = new DataView(chunk.buffer);
-  view.setUint32(0, 9);
-  view.setUint32(4, 0x70485973); // pHYs
-  view.setUint32(8, Math.round(scaleX * 96 / 0.0254));
-  view.setUint32(12, Math.round(scaleY * 96 / 0.0254));
-  chunk[16] = 1;
-  let crc = 0xffffffff;
-  for (const value of chunk.subarray(4,17)) {
-    crc ^= value;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+async function renderExport(source: SourceImage, edit: EditState, width: number, height: number, signal?: AbortSignal) {
+  const { crop, transform, filters } = edit;
+  const sx = Math.round(crop.x * source.width), sy = Math.round(crop.y * source.height);
+  const sw = Math.min(source.width - sx, Math.max(1, Math.round(crop.w * source.width)));
+  const sh = Math.min(source.height - sy, Math.max(1, Math.round(crop.h * source.height)));
+  if (![width, height].every(n => Number.isInteger(n) && n > 0) || width * height > 64_000_000 || Math.max(width, height) > 32767) throw Error("Canvas size");
+  // Use native drawing for 1:1, or when extreme aspect changes would
+  // require more than 32 MB of cached scanlines.
+  if ((sw === width && sh === height) || width * Math.ceil(6 * Math.max(1, sh / height) + 1) > 2_000_000) {
+    return renderCanvas(source, edit, { width, height });
   }
-  view.setUint32(17, ~crc);
-  const parts: BlobPart[] = [png.slice(0, 33), chunk];
-  let start = 33;
-  for (let pos = start; pos + 12 <= png.size;) {
-    const header = new DataView(await png.slice(pos, pos + 8).arrayBuffer());
-    const type = header.getUint32(4);
-    if (type === 0x49444154) break; // IDAT
-    const next = pos + header.getUint32(0) + 12;
-    if (type === 0x70485973) {
-      parts.push(png.slice(start, pos));
-      start = next;
-    }
-    pos = next;
+  const scaled = await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal);
+  if (JSON.stringify(transform) === JSON.stringify(DEFAULT_TRANSFORM)
+      && JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS)) return scaled;
+  try {
+    return renderCanvas(source, edit, { width, height, scaled });
+  } finally {
+    scaled.width = 0;
   }
-  parts.push(png.slice(start));
-  return new Blob(parts, { type: "image/png" });
 }
 
-export function exportDimensions(source: Pick<SourceImage, "width" | "height">, edit: EditState) {
-  // Width and height in the edit are display units. Old sessions may still
-  // contain JPEG, targetBytes or resize flags; none may change this raster.
-  return cropPixelDimensions(source.width, source.height, edit.crop);
+export function exportDimensions(edit: EditState) {
+  const flattened = flattenCanvasScaleToPixels(edit);
+  return { width: flattened.outputWidth, height: flattened.outputHeight };
 }
 
 export async function exportEdited(source: SourceImage, edit: EditState, signal?: AbortSignal): Promise<ExportResult> {
-  const { width, height } = exportDimensions(source, edit);
-  if (width * height > 64_000_000 || Math.max(width, height) > 32767) throw Error("Canvas size");
-  const canvas = renderCanvas(source, edit, { width, height });
+  edit = flattenCanvasScaleToPixels(edit);
+  const { width, height } = exportDimensions(edit);
+  const canvas = await renderExport(source, edit, width, height, signal);
   try {
-    let blob = await canvasBlob(canvas, "image/png", 1);
+    const blob = await canvasBlob(canvas, "image/png", 1);
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
-    if (width !== edit.outputWidth || height !== edit.outputHeight) {
-      blob = await withDensity(blob, width / edit.outputWidth, height / edit.outputHeight);
-    }
     return { blob, width, height, quality: 1, targetMet: true };
   } finally {
     canvas.width = 0;
@@ -331,7 +317,8 @@ export async function exportEdited(source: SourceImage, edit: EditState, signal?
 }
 
 export async function estimateBytes(source: SourceImage, edit: EditState): Promise<number> {
-  const { width, height } = exportDimensions(source, edit);
+  edit = flattenCanvasScaleToPixels(edit);
+  const { width, height } = exportDimensions(edit);
   const canvas = renderCanvas(source, edit, { width, height, maxEdge: 900 });
   try {
     const blob = await canvasBlob(canvas, "image/png", 1);

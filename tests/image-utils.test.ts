@@ -58,16 +58,17 @@ test("縞模様を1pxに縮小しても特定の1点に偏らない", () => {
 
 import { exportDimensions, flattenCanvasScaleToPixels } from "../app/image-utils.ts";
 
-test("プリセット・拡大・縮小・旧版の容量制限でも元の画素を保持する", () => {
-  const source = {width: 2000, height: 1600};
+test("旧版の容量制限に関係なく指定サイズと倍率をPNGに反映する", () => {
+
   const edit = createInitialEdit(2000,1600,{format:"image/jpeg", targetBytes:1000}, {x:.25,y:.25,w:.5,h:.5});
   for (const scale of [.25, 1, 2]) {
     edit.transform.scale = scale;
     const display = flattenCanvasScaleToPixels(edit);
     assert.equal(display.outputWidth, 1000 * scale);
-    assert.deepEqual(exportDimensions(source,display), {width:1000,height:800});
+    assert.deepEqual(exportDimensions(edit), {width:1000 * scale,height:800 * scale});
   }
+  edit.transform.scale=1;
   edit.outputWidth=320;
   edit.outputHeight=100;
-  assert.deepEqual(exportDimensions(source,edit), {width:1000,height:800});
+  assert.deepEqual(exportDimensions(edit), {width:320,height:100});
 });

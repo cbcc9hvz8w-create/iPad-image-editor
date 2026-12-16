@@ -122,7 +122,6 @@ export default function Home() {
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; started: number } | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [presetName, setPresetName] = useState("");
-  const [resolutionPreview, setResolutionPreview] = useState<number | null>(null);
   const [previewAspect, setPreviewAspect] = useState(1);
   const [hydrated, setHydrated] = useState(false);
   const [hasSavedWorkspace, setHasSavedWorkspace] = useState(false);
@@ -204,7 +203,6 @@ export default function Home() {
       if (sourceRef.current) URL.revokeObjectURL(sourceRef.current.url);
       revisionRef.current = snapshot.revision;
       lastSavedEditRef.current = cloneEdit(snapshot.edit);
-      setResolutionPreview(null);
       setSource(loaded);
       setFiles(snapshot.files);
       setEdit(restoredEdit);
@@ -285,7 +283,6 @@ export default function Home() {
       if (sourceRef.current) URL.revokeObjectURL(sourceRef.current.url);
       revisionRef.current = stored.revision;
       lastSavedEditRef.current = cloneEdit(initial);
-      setResolutionPreview(null);
       setSource(loaded);
       setFiles(stored.files);
       setCropRatio("free");
@@ -385,14 +382,11 @@ export default function Home() {
     const frame = requestAnimationFrame(() => {
       const cropEditing = tool === "crop";
       const drawState = cropEditing
-        ? { ...edit, crop: { ...FULL_CROP }, transform: { ...DEFAULT_TRANSFORM } }
-        : tool === "resize" && resolutionPreview !== null
-          ? resolutionOutputEdit(source, edit, resolutionPreview)
-          : edit;
+        ? { ...edit, crop: { ...FULL_CROP }, transform: { ...DEFAULT_TRANSFORM }, outputWidth: source.width, outputHeight: source.height }
+        : edit;
       // Match Retina displays without allocating a full camera-size canvas on every gesture.
       const maxEdge = Math.min(3072, Math.max(1400, Math.ceil(Math.max(innerWidth, innerHeight) * devicePixelRatio)));
-      const preview = exportDimensions(source, drawState);
-      const rendered = renderCanvas(source, drawState, { before: comparing, maxEdge, ...preview });
+      const rendered = renderCanvas(source, drawState, { before: comparing, maxEdge });
       if (cancelled || !canvasRef.current) return;
       const canvas = canvasRef.current;
       canvas.width = rendered.width;
@@ -402,7 +396,7 @@ export default function Home() {
       rendered.width = 0;
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [source, edit, comparing, resolutionPreview, tool]);
+  }, [source, edit, comparing, tool]);
 
   // Use the same dimensions for preview, background share preparation and
   // the tap gesture. In particular, a preset may still be unconfirmed.
@@ -413,9 +407,8 @@ export default function Home() {
       outputWidth: Math.max(1, Math.round(source.width * draftCrop.w)),
       outputHeight: Math.max(1, Math.round(source.height * draftCrop.h)),
     };
-    if (tool === "resize" && resolutionPreview !== null) return resolutionOutputEdit(source, edit, resolutionPreview);
     return edit;
-  }, [source, edit, draftCrop, tool, resolutionPreview]);
+  }, [source, edit, draftCrop, tool]);
 
   useEffect(() => {
     if (!source || !selectedEdit) {
@@ -427,7 +420,7 @@ export default function Home() {
     const key = shareCacheKey(source, selectedEdit);
     preparedShareRef.current = null;
     const timer = window.setTimeout(() => {
-      const preparedEdit = applyAutomaticCrop(source, selectedEdit);
+      const preparedEdit = flattenCanvasScaleToPixels(selectedEdit);
       exportEdited(source, preparedEdit, controller.signal).then((result) => {
         if (cancelled) return;
         const filename = outputFilename(source.file.name, preparedEdit);
@@ -465,7 +458,7 @@ export default function Home() {
     if (!source || !selectedEdit || !saveOpen) return;
     setEstimating(true);
     const timer = window.setTimeout(() => {
-      estimateBytes(source, applyAutomaticCrop(source, selectedEdit)).then(setEstimate).catch(() => setEstimate(0)).finally(() => setEstimating(false));
+      estimateBytes(source, flattenCanvasScaleToPixels(selectedEdit)).then(setEstimate).catch(() => setEstimate(0)).finally(() => setEstimating(false));
     }, 280);
     return () => window.clearTimeout(timer);
   }, [source, selectedEdit, saveOpen]);
@@ -510,7 +503,6 @@ export default function Home() {
 
   const switchTool = (next: Tool) => {
     if (next === "crop" && edit) setDraftCrop({ ...edit.crop });
-    setResolutionPreview(null);
     setTool((current) => current === next ? null : next);
   };
 
@@ -532,13 +524,11 @@ export default function Home() {
       transform: next.transform,
     }));
     setDraftCrop({ ...detectedCrop });
-    setResolutionPreview(null);
-    if (prepared !== edit && detectedCrop.w * detectedCrop.h < 0.96) showToast("外周余白を除き、表示サイズを変更しました");
+    if (prepared !== edit && detectedCrop.w * detectedCrop.h < 0.96) showToast("外周余白を除き、画像サイズを変更しました");
   };
 
   const setCustomWidth = (width: number) => {
     if (!source) return;
-    setResolutionPreview(null);
     setEdit((current) => {
       if (!current) return current;
       const prepared = applyAutomaticCrop(source, current);
@@ -549,7 +539,6 @@ export default function Home() {
 
   const setCustomHeight = (height: number) => {
     if (!source) return;
-    setResolutionPreview(null);
     setEdit((current) => {
       if (!current) return current;
       const prepared = applyAutomaticCrop(source, current);
@@ -561,7 +550,6 @@ export default function Home() {
   const trimOuterMargins = () => {
     if (!source || !edit) return;
     try {
-      setResolutionPreview(null);
       const crop = detectContentCrop(source);
       if (crop.x === 0 && crop.y === 0 && crop.w === 1 && crop.h === 1) {
         showToast("削除できる単色の外周余白は見つかりませんでした", "warn");
@@ -691,7 +679,7 @@ export default function Home() {
   };
 
   const gestureDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (tool === "crop" || (tool === "resize" && resolutionPreview !== null) || !editRef.current) return;
+    if (tool === "crop" || !editRef.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const gesture = gestureRef.current;
     gesture.points.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -709,7 +697,7 @@ export default function Home() {
     }
   };
   const gestureMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (tool === "crop" || (tool === "resize" && resolutionPreview !== null)) return;
+    if (tool === "crop") return;
     const gesture = gestureRef.current;
     if (!gesture.points.has(event.pointerId) || !editRef.current) return;
     const previousPoint = gesture.points.get(event.pointerId)!;
@@ -854,7 +842,7 @@ export default function Home() {
         showToast(mode === "photos" ? "共有画面から「画像を保存」を選べます" : "共有しました");
         return;
       }
-      const preparedEdit = applyAutomaticCrop(source, selectedEdit);
+      const preparedEdit = flattenCanvasScaleToPixels(selectedEdit);
       if (mode === "copy") {
         const pngEdit = { ...cloneEdit(preparedEdit), output: { ...preparedEdit.output, format: "image/png" as const, targetBytes: 0 } };
         // Safari requires clipboard.write() during the gesture, even if
@@ -933,7 +921,7 @@ export default function Home() {
     const batchStarted = Date.now();
     let jobId = "";
     try {
-      jobId = "native-png:" + await batchJobId(files, display);
+      jobId = "resized-png:" + await batchJobId(files, display);
       const job = await beginOrResumeBatch(jobId, files.length);
       setBatchProgress({ current: job.completed, total: files.length, started: batchStarted });
       if (job.completed) showToast(`${job.completed}枚目の続きから再開します`);
@@ -1027,15 +1015,6 @@ export default function Home() {
     width: Math.max(1, Math.round(source.width * resolutionEdit.crop.w)),
     height: Math.max(1, Math.round(source.height * resolutionEdit.crop.h)),
   };
-  const previewResolution = resolutionPreview === null
-    ? { label: "現在の設定", dimensions: { width: edit.outputWidth, height: edit.outputHeight } }
-    : (() => {
-      const [label, longEdge] = RESOLUTIONS.find(([, edge]) => edge === resolutionPreview) || ["現在の設定", 0];
-      const dimensions = longEdge === 0
-        ? originalCropDimensions
-        : dimensionsForLongEdge(longEdge, sourceCropAspect);
-      return { label, dimensions };
-    })();
   const showingNativeResolutionPreview = tool !== "crop" && !comparing;
   const draftCropPixels = {
     width: Math.max(1, Math.round(source.width * draftCrop.w)),
@@ -1053,19 +1032,14 @@ export default function Home() {
   };
   const flattened = flattenCanvasScaleToPixels(edit);
   const scaled = Math.abs(edit.transform.scale - 1) > .0001;
-  const statusSize = tool === "crop"
-    ? draftCropPixels
-    : tool === "resize" && resolutionPreview !== null
-      ? previewResolution.dimensions
-      : { width: flattened.outputWidth, height: flattened.outputHeight };
-
-  const plan = exportDimensions(source, flattenCanvasScaleToPixels(selectedEdit ?? edit));
+  const statusSize = tool === "crop" ? draftCropPixels : exportDimensions(flattened);
+  const plan = statusSize;
   const ankiCopy = (
     <div className="quality-controls">
       <button className="anki-copy" onClick={() => void runExport("copy", true)} disabled={busy}>
         Anki用にコピー（表示幅 {statusSize.width} px）
       </button>
-      <p>PNGは {plan.width} × {plan.height} px のままです。貼り付け先によっては表示幅が反映されません。</p>
+      <p>{plan.width} × {plan.height} px のPNGをコピーします。</p>
     </div>
   );
 
@@ -1077,7 +1051,7 @@ export default function Home() {
           <button className="change-photo-button" onClick={() => photoInput.current?.click()} disabled={busy}>写真を選び直す</button>
           <PasteButton compact disabled={busy || saveOpen || moreOpen || helpOpen} onImage={pasteImage}/>
         </div>
-        <div className="size-pill"><small>表示サイズ{tool === "resize" && resolutionPreview !== null ? "（仮）" : tool === "crop" ? "（枠）" : scaled ? "（拡縮後）" : ""}</small><strong>{statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px</strong><span className={`save-state ${saveStatus}`}>{saveStatus === "saving" ? "保存中" : saveStatus === "error" ? "未保存" : "自動保存済み"}</span></div>
+        <div className="size-pill"><small>画像サイズ{tool === "crop" ? "（枠）" : scaled ? "（拡縮後）" : ""}</small><strong>{statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px</strong><span className={`save-state ${saveStatus}`}>{saveStatus === "saving" ? "保存中" : saveStatus === "error" ? "未保存" : "自動保存済み"}</span></div>
         <div className="top-actions">
           <button className="icon-button" aria-label="元に戻す" disabled={!history.length} onClick={undo}>↶</button>
           <button className="icon-button" aria-label="やり直す" disabled={!future.length} onClick={redo}>↷</button>
@@ -1090,7 +1064,7 @@ export default function Home() {
 
       <section className={`workspace ${tool ? "panel-visible" : ""}`}>
         <div className="stage">
-          <div ref={canvasWrapRef} className={`canvas-wrap ${showingNativeResolutionPreview ? "resolution-native" : ""}`} style={{ aspectRatio: String(previewAspect), "--canvas-ratio": String(previewAspect), "--resolution-preview-width": `${resolutionPreview === null ? edit.outputWidth : statusSize.width}px` } as CSSProperties}>
+          <div ref={canvasWrapRef} className={`canvas-wrap ${showingNativeResolutionPreview ? "resolution-native" : ""}`} style={{ aspectRatio: String(previewAspect), "--canvas-ratio": String(previewAspect), "--resolution-preview-width": `${edit.outputWidth}px` } as CSSProperties}>
             <canvas
               ref={canvasRef}
               aria-label="画像編集キャンバス"
@@ -1115,14 +1089,14 @@ export default function Home() {
             )}
           </div>
           <div className="stage-status">
-            {tool === "crop" ? <span className="crop-size-status">{draftCropPixels.width.toLocaleString()} × {draftCropPixels.height.toLocaleString()} px</span> : tool === "resize" && resolutionPreview !== null ? <span className="resolution-stage-status">保存 PNG · {plan.width.toLocaleString()} × {plan.height.toLocaleString()} px</span> : comparing ? <span className="compare-pill">BEFORE・元画像</span> : <span>出力 {plan.width.toLocaleString()} × {plan.height.toLocaleString()} px{scaled && `・倍率 ${Math.round(edit.transform.scale * 100)}%`}</span>}
+            {tool === "crop" ? <span className="crop-size-status">{draftCropPixels.width.toLocaleString()} × {draftCropPixels.height.toLocaleString()} px</span> : comparing ? <span className="compare-pill">BEFORE・元画像</span> : <span>出力 {plan.width.toLocaleString()} × {plan.height.toLocaleString()} px{scaled && `・倍率 ${Math.round(edit.transform.scale * 100)}%`}</span>}
           </div>
           {files.length > 1 && <button className="batch-chip" onClick={() => setSaveOpen(true)}>{files.length}枚を選択中</button>}
         </div>
 
         {tool && <aside className="tool-panel">
           <div className="panel-heading">
-            <div><small>{tool === "resize" ? "元の画素数を保ったまま変更" : tool === "crop" ? "画像データを実際に切り取り" : "非破壊でリアルタイム反映"}</small><h2>{{ crop: "トリミング", resize: "表示サイズ", brightness: "明るさ", effects: "エフェクト", transform: "変形" }[tool]}</h2></div>
+            <div><small>{tool === "resize" ? "タップですぐに反映" : tool === "crop" ? "画像データを実際に切り取り" : "非破壊でリアルタイム反映"}</small><h2>{{ crop: "トリミング", resize: "画像サイズ", brightness: "明るさ", effects: "エフェクト", transform: "変形" }[tool]}</h2></div>
             <button className="close-panel" aria-label={tool === "crop" ? "トリミングをキャンセル" : "パネルを閉じる"} onClick={() => tool === "crop" ? cancelCrop() : setTool(null)}>×</button>
           </div>
 
@@ -1146,24 +1120,22 @@ export default function Home() {
           </>}
 
           {tool === "resize" && <>
-            <div className="trim-controls"><div className="trim-always-on"><span aria-hidden="true">✓</span><span><strong>元の画素数でPNG保存</strong><small>{edit.preserveEdges ? "貼り付けた画像の余白も保持します" : "外周の余白は読み込み時に検出します"}</small></span></div><button onClick={trimOuterMargins}>背景を再検出</button></div>
+            <div className="trim-controls"><div className="trim-always-on"><span aria-hidden="true">✓</span><span><strong>指定サイズでPNG保存</strong><small>{edit.preserveEdges ? "貼り付けた画像の余白も保持します" : "外周の余白は読み込み時に検出します"}</small></span></div><button onClick={trimOuterMargins}>背景を再検出</button></div>
             {ankiCopy}
-            <div className="resolution-list" aria-label="表示サイズ一覧">
+            <div className="resolution-list" aria-label="画像サイズ一覧">
               {RESOLUTIONS.map(([label, edge]) => {
                 const dims = edge === 0 ? originalCropDimensions : dimensionsForLongEdge(edge, sourceCropAspect);
-                const active = edit.outputWidth === dims.width && edit.outputHeight === dims.height;
-                const previewing = resolutionPreview === edge;
-                return <button key={label} className={previewing ? "selected" : active ? "current" : ""} onClick={() => setResolutionPreview(edge)}><span><strong>{label}</strong><small>{edge === 0 ? "元の大きさ" : `長辺 ${edge.toLocaleString()}px`}</small></span><b>{dims.width.toLocaleString()} × {dims.height.toLocaleString()} px</b>{active && !previewing && <em>現在</em>}</button>;
+                const active = statusSize.width === dims.width && statusSize.height === dims.height;
+                return <button key={label} className={active ? "selected" : ""} onClick={() => setResolution(edge)}><span><strong>{label}</strong><small>{edge === 0 ? "元の大きさ" : `長辺 ${edge.toLocaleString()}px`}</small></span><b>{dims.width.toLocaleString()} × {dims.height.toLocaleString()} px</b>{active && <em>現在</em>}</button>;
               })}
             </div>
-            {resolutionPreview !== null && <button className="resolution-apply" onClick={() => setResolution(resolutionPreview)}>このサイズを使う</button>}
             <div className="custom-size">
-              <label>幅<input inputMode="numeric" type="number" value={statusSize.width} onFocus={beginTransient} onBlur={endTransient} onChange={(event) => setCustomWidth(Math.max(1, Math.round(Number(event.target.value))))} /><span>px</span></label>
+              <label>幅<input inputMode="numeric" type="number" value={statusSize.width} onFocus={event => { beginTransient(); event.currentTarget.select(); }} onBlur={endTransient} onChange={(event) => setCustomWidth(Math.max(1, Math.round(Number(event.target.value))))} /><span>px</span></label>
               <button className={edit.lockAspect ? "lock active" : "lock"} onClick={() => applyEdit((current) => ({ ...current, lockAspect: !current.lockAspect }))}>{edit.lockAspect ? "比率固定" : "比率なし"}</button>
-              <label>高さ<input inputMode="numeric" type="number" value={statusSize.height} onFocus={beginTransient} onBlur={endTransient} onChange={(event) => setCustomHeight(Math.max(1, Math.round(Number(event.target.value))))} /><span>px</span></label>
+              <label>高さ<input inputMode="numeric" type="number" value={statusSize.height} onFocus={event => { beginTransient(); event.currentTarget.select(); }} onBlur={endTransient} onChange={(event) => setCustomHeight(Math.max(1, Math.round(Number(event.target.value))))} /><span>px</span></label>
             </div>
-            <div className="quick-values"><button onClick={() => setResolution(Math.round(Math.max(source.width, source.height) * .5))}>50%</button><button onClick={() => setResolution(Math.round(Math.max(source.width, source.height) * .75))}>75%</button><button onClick={() => setResolution(Math.min(source.width, source.height))}>短辺基準</button><button onClick={() => setResolution(Math.max(source.width, source.height))}>長辺基準</button></div>
-            <p className="panel-note">幅と高さは貼り付け時の表示サイズです。写真には切り抜き後の画素数で保存します。</p>
+            <div className="quick-values"><button onClick={() => setResolution(Math.round(Math.max(originalCropDimensions.width, originalCropDimensions.height) * .5))}>50%</button><button onClick={() => setResolution(Math.round(Math.max(originalCropDimensions.width, originalCropDimensions.height) * .75))}>75%</button><button onClick={() => setResolution(Math.min(originalCropDimensions.width, originalCropDimensions.height))}>短辺基準</button><button onClick={() => setResolution(Math.max(originalCropDimensions.width, originalCropDimensions.height))}>長辺基準</button></div>
+            <p className="panel-note">写真保存とコピーの両方に、この幅と高さが反映されます。</p>
           </>}
 
           {tool === "brightness" && <>
@@ -1194,14 +1166,14 @@ export default function Home() {
             </div>
             <div className="slider-block"><div><span>傾き補正</span><strong>{edit.transform.straighten.toFixed(1)}°</strong></div><input type="range" min="-10" max="10" step="0.1" value={edit.transform.straighten} onPointerDown={beginTransient} onPointerUp={endTransient} onChange={(event) => setEdit((current) => current ? { ...current, transform: { ...current.transform, straighten: Number(event.target.value) } } : current)} /></div>
             <div className="panel-actions"><button onClick={resetTransform}>変形だけリセット</button></div>
-            <p className="panel-note">1本指で移動、2本指で拡大・縮小できます。2本指では回転しません。ピンチで変わるのは表示サイズだけです。</p>
+            <p className="panel-note">1本指で移動、2本指で拡大・縮小できます。2本指では回転しません。ピンチで保存サイズも変わります。</p>
           </>}
         </aside>}
       </section>
 
       <nav className="tool-dock" aria-label="編集ツール">
         {[
-          ["crop", "⌗", "トリミング"], ["resize", "↔", "表示サイズ"], ["brightness", "☀", "明るさ"],
+          ["crop", "⌗", "トリミング"], ["resize", "↔", "画像サイズ"], ["brightness", "☀", "明るさ"],
           ["effects", "◐", "エフェクト"], ["transform", "◇", "変形"], ["save", "⇧", "保存"],
         ].map(([key, icon, label]) => <button key={key} className={tool === key ? "active" : ""} onClick={() => key === "save" ? setSaveOpen(true) : switchTool(key as Tool)}><span>{icon}</span><small>{label}</small></button>)}
       </nav>
@@ -1231,7 +1203,7 @@ export default function Home() {
             <div className="system-actions"><button onClick={() => void checkUpdates()} disabled={updateStatus === "checking" || updateStatus === "applying"}>{updateStatus === "checking" ? "確認中…" : "更新を確認"}</button>{updateStatus === "available" && <button className="accent" onClick={() => void installUpdate()}>v{releaseInfo?.version}を適用</button>}{rollbackAvailable && <button onClick={() => void rollbackUpdate()}>前の安定版で起動</button>}</div>
             {releaseInfo?.notes?.length ? <details><summary>更新内容</summary><ul>{releaseInfo.notes.map((note) => <li key={note}>{note}</li>)}</ul></details> : null}
           </div>
-          <div className="settings-buttons"><button onClick={copySettings}><span>＋</span><div><strong>編集設定をコピー</strong><small>表示サイズ・補正・変形・保存設定</small></div></button><button onClick={pasteSettings}><span>↓</span><div><strong>編集設定を貼り付け</strong><small>別の画像にも同じ設定を適用</small></div></button></div>
+          <div className="settings-buttons"><button onClick={copySettings}><span>＋</span><div><strong>編集設定をコピー</strong><small>画像サイズ・補正・変形・保存設定</small></div></button><button onClick={pasteSettings}><span>↓</span><div><strong>編集設定を貼り付け</strong><small>別の画像にも同じ設定を適用</small></div></button></div>
           <h3>マイプリセット <small>{presets.length}/10</small></h3>
           {presets.length > 0 && <div className="preset-list">{presets.map((preset, index) => <div key={`${preset.name}-${index}`}><button onClick={() => applyPreset(preset)}><strong>{preset.name}</strong><small>長辺 {preset.longEdge}px・PNG</small></button><button aria-label={`${preset.name}を削除`} onClick={() => { const next = presets.filter((_, item) => item !== index); setPresets(next); localStorage.setItem(PRESETS_KEY, JSON.stringify(next)); }}>×</button></div>)}</div>}
           <div className="new-preset"><input maxLength={18} placeholder="例：Goodnotes用" value={presetName} onChange={(event) => setPresetName(event.target.value)} /><button disabled={!presetName.trim() || presets.length >= 10} onClick={savePreset}>保存</button></div>
@@ -1241,7 +1213,7 @@ export default function Home() {
         </section>
       </div>}
 
-      {helpOpen && <div className="modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setHelpOpen(false); }}><section className="help-sheet"><header><div><small>指だけで使えます</small><h2>操作ガイド</h2></div><button onClick={() => setHelpOpen(false)}>×</button></header><div className="gesture-list"><div><span>☝</span><div><strong>1本指で移動</strong><small>画像を好きな位置へ</small></div></div><div><span>↔</span><div><strong>2本指で拡大・縮小</strong><small>回転は固定され、サイズだけ変わります</small></div></div><div><span>◎</span><div><strong>ダブルタップでフィット</strong><small>配置だけをすぐリセット</small></div></div><div><span>◉</span><div><strong>長押しでBefore</strong><small>離すと編集後へ戻る</small></div></div></div><p>表示サイズ変更・トリミング・キャンバス上の配置は、それぞれ独立して管理されます。</p><button className="accent wide" onClick={() => setHelpOpen(false)}>わかりました</button></section></div>}
+      {helpOpen && <div className="modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setHelpOpen(false); }}><section className="help-sheet"><header><div><small>指だけで使えます</small><h2>操作ガイド</h2></div><button onClick={() => setHelpOpen(false)}>×</button></header><div className="gesture-list"><div><span>☝</span><div><strong>1本指で移動</strong><small>画像を好きな位置へ</small></div></div><div><span>↔</span><div><strong>2本指で拡大・縮小</strong><small>回転は固定され、サイズだけ変わります</small></div></div><div><span>◎</span><div><strong>ダブルタップでフィット</strong><small>配置だけをすぐリセット</small></div></div><div><span>◉</span><div><strong>長押しでBefore</strong><small>離すと編集後へ戻る</small></div></div></div><p>画像サイズ変更・トリミング・キャンバス上の配置は、それぞれ独立して管理されます。</p><button className="accent wide" onClick={() => setHelpOpen(false)}>わかりました</button></section></div>}
 
       {issuePanel}
       {batchProgress && <div className="progress-overlay"><div className="progress-card"><span className="spinner" /><h2>{batchProgress.current} / {batchProgress.total} 処理中</h2><div className="progress-track"><i style={{ width: `${batchProgress.current / batchProgress.total * 100}%` }} /></div><p>残り推定 {elapsedLabel}</p><button onClick={() => { cancelBatchRef.current = true; }}>キャンセル</button></div></div>}
