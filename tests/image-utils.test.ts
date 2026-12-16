@@ -77,7 +77,7 @@ test("縮小後の細線を強調し、平坦部や半透明の境界は保持�
   const row = Uint8ClampedArray.of(220,220,220,255, 120,120,120,255, 220,220,220,255);
   const out = new Uint8ClampedArray(row.length);
   enhanceRow(row, row, row, out, .4);
-  assert.equal(out[4], 108);
+  assert.ok(out[4] < 108 && out[4] >= 84);
   assert.equal(out[7], 255);
   row[7] = 128;
   enhanceRow(row, row, row, out, .4);
@@ -86,4 +86,18 @@ test("縮小後の細線を強調し、平坦部や半透明の境界は保持�
   row[4] = 253;
   enhanceRow(row, row, row, out, .4);
   assert.deepEqual(out, row);
+});
+
+test("白地と黒地の細線を対称に補正し、片側だけの段差は強調しすぎない", () => {
+  function correct(values: number[]) {
+    const row = Uint8ClampedArray.from(values.flatMap(v => [v,v,v,255]));
+    const out = new Uint8ClampedArray(row.length);
+    enhanceRow(row, row, row, out, .4);
+    return out[4];
+  }
+  const dark = correct([255,190,255]);
+  assert.ok(dark < 170);
+  assert.equal(correct([0,65,0]), 255 - dark);
+  assert.equal(correct([190,190,255]), 185);
+  assert.equal(correct([128,128,128]), 128);
 });

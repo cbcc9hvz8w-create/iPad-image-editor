@@ -71,6 +71,12 @@ function luma(row: Uint8ClampedArray, p: number) {
   return (54 * row[p] + 183 * row[p+1] + 19 * row[p+2]) / 256;
 }
 
+// A narrow stroke has a similar background on opposite sides. A step
+// edge has support on only one side. Treat light and dark strokes alike.
+function strokeSupport(center: number, a: number, b: number, sign: number) {
+  return Math.min((center - a) * sign, (center - b) * sign);
+}
+
 // Restore local contrast after downsampling. Limit overshoot at strong
 // edges and avoid amplifying low-level noise or colour at alpha boundaries.
 export function enhanceRow(above: Uint8ClampedArray, row: Uint8ClampedArray,
@@ -86,7 +92,22 @@ export function enhanceRow(above: Uint8ClampedArray, row: Uint8ClampedArray,
     if (Math.abs(detail) <= 3) continue;
     const range = Math.max(y, a, b, l, r) - Math.min(y, a, b, l, r);
     const gain = Math.min(16, range * 0.12, (Math.abs(detail) - 3) * strength);
-    const delta = Math.sign(detail) * gain;
+    const sign = Math.sign(detail);
+    let support = Math.max(strokeSupport(y, a, b, sign), strokeSupport(y, l, r, sign));
+    if (above[left+3] === 255 && above[right+3] === 255 &&
+        below[left+3] === 255 && below[right+3] === 255) {
+      support = Math.max(support,
+        strokeSupport(y, luma(above, left), luma(below, right), sign),
+        strokeSupport(y, luma(above, right), luma(below, left), sign));
+    }
+    // Prefer fine strokes on a plain background to texture in a photo.
+    // Roll off near black and white to keep gaps between strokes open.
+    const background = sign < 0 ? Math.max(a, b, l, r) : 255 - Math.min(a, b, l, r);
+    const plain = Math.max(0, Math.min(1, (background - 180) / 65));
+    const headroom = sign < 0 ? y : 255 - y;
+    const extra = Math.min(24, Math.max(0, support - 10) * strength * 0.95,
+      Math.max(0, headroom - gain) * 0.30) * plain;
+    const delta = sign * (gain + extra);
     for (let c = i; c < i + 3; c++) out[c] = row[c] + delta;
   }
 }

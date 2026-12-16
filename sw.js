@@ -1,10 +1,10 @@
-const APP_VERSION = "v1.13.1"; // build:version
+const APP_VERSION = "v1.13.2"; // build:version
 const CACHE_PREFIX = "snapcanvas-shell-";
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const META_CACHE = "snapcanvas-update-meta";
 const SELECTED_KEY = "./__selected_shell__";
 const PRECACHE = [
-  "./assets/pages-DJwOpdMJ.js",
+  "./assets/pages-1lYKQbIE.js",
   "./assets/pages-JNBnwb7J.css",
   "./favicon.svg",
   "./icons/app-icon.svg",

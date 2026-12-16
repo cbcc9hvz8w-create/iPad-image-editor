@@ -921,7 +921,7 @@ export default function Home() {
     const batchStarted = Date.now();
     let jobId = "";
     try {
-      jobId = "detail-png:" + await batchJobId(files, display);
+      jobId = "stroke-png:" + await batchJobId(files, display);
       const job = await beginOrResumeBatch(jobId, files.length);
       setBatchProgress({ current: job.completed, total: files.length, started: batchStarted });
       if (job.completed) showToast(`${job.completed}枚目の続きから再開します`);
