@@ -1947,3 +1947,13 @@ fieldset input[type="number"],
   .collage-editor .stage-status { bottom: 5px; width: max-content; }
   .collage-intro { padding: 14px; }
 }
+.header-navigation .return-collage { color: #164da6; background: #e6efff; }
+@media (max-width: 990px) {
+  .topbar:has(.return-collage) { grid-template-columns: auto 1fr; row-gap: 5px; }
+  .topbar:has(.return-collage) .size-pill { grid-row: 2; grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .topbar:has(.return-collage) .size-pill > * { margin: 0; }
+}
+@media (max-width: 480px) {
+  .topbar:has(.return-collage) .header-navigation { grid-column: 1 / -1; }
+  .topbar:has(.return-collage) .size-pill { grid-column: 1; display: block; }
+}

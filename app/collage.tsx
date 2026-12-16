@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { canvasBlob, loadImageFile, type SourceImage } from "./image-utils";
+import type { CollageSnapshot } from "./persistence";
 import { PasteButton } from "./paste";
 
 function arrange(images: SourceImage[]) {
@@ -52,11 +53,20 @@ function draw(canvas: HTMLCanvasElement, layout: ReturnType<typeof arrange>, sel
   });
 }
 
-export function Collage({ images, close, finish, fail }: {
-  images: SourceImage[]; close: () => void; finish: (file: File) => Promise<void>; fail: (error: unknown) => void;
+export function Collage({ images, restored, close, finish, fail }: {
+  images: SourceImage[];
+  restored?: CollageSnapshot;
+  close: () => void;
+  finish: (file: File, snapshot: CollageSnapshot) => Promise<void>;
+  fail: (error: unknown) => void;
 }) {
-  const [layout, setLayout] = useState(() => arrange(images));
-  const [selected, setSelected] = useState(images.length - 1);
+  const [layout, setLayout] = useState(() => {
+    const initial = arrange(images);
+    if (restored) initial.layers = restored.layers.map((layer, i) => ({ ...layer, source: images[i] }));
+    return initial;
+  });
+  const initialLayout = useRef(layout);
+  const [selected, setSelected] = useState(restored?.selected ?? images.length - 1);
   const [saving, setSaving] = useState(false);
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState("");
@@ -154,6 +164,8 @@ export function Collage({ images, close, finish, fail }: {
 
   async function save(copy: boolean) {
     if (pending.current || count < 2) return;
+    // Reuse the edited PNG and its history if nothing moved.
+    if (!copy && restored && initialLayout.current === layout) return close();
     pending.current = true;
     setSaving(true);
     setNotice("");
@@ -164,7 +176,10 @@ export function Collage({ images, close, finish, fail }: {
         setNotice("1枚の画像としてコピーしました");
       } else {
         const blob = await renderPng();
-        await finish(new File([blob], "SnapCanvas-collage.png", { type: blob.type }));
+        await finish(new File([blob], "SnapCanvas-collage.png", { type: blob.type }), {
+          selected,
+          layers: layout.layers.map(({ source, ...placement }) => ({ ...placement, source: source.file })),
+        });
       }
     } catch (error) {
       if (copy) setNotice("コピーできません。「この並びで編集」から保存できます");

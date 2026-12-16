@@ -5,7 +5,13 @@ const DB_VERSION = 2;
 export const SESSION_SCHEMA_VERSION = 2;
 const ACTIVE_SESSION_ID = "active";
 
+export type CollageSnapshot<T = File> = {
+  selected: number;
+  layers: { source: T; x: number; y: number; width: number; height: number; scale: number }[];
+};
+
 type StoredSession = {
+  collage?: CollageSnapshot<string>;
   id: typeof ACTIVE_SESSION_ID;
   schemaVersion: number;
   revision: number;
@@ -28,6 +34,7 @@ type StoredFile = {
 };
 
 export type WorkspaceSnapshot = {
+  collage?: CollageSnapshot;
   files: File[];
   edit: EditState;
   cropRatio: string;
@@ -202,6 +209,7 @@ export async function replaceWorkspace(
   selectedFiles: File[],
   edit: EditState,
   cropRatio: string,
+  collage?: CollageSnapshot,
 ): Promise<{ files: File[]; revision: number; skippedDuplicates: number }> {
   const unique: Array<{ file: File; fingerprint: string }> = [];
   const seen = new Set<string>();
@@ -214,7 +222,12 @@ export async function replaceWorkspace(
   if (!unique.length) throw new DOMException("保存できる画像がありません", "DataError");
 
   const database = await openDatabase();
-  const buffers = await canStoreBlobs(database) ? null : await Promise.all(unique.map(item => item.file.arrayBuffer()));
+  // Layer files share the workspace transaction, but are not batch inputs.
+  // Keep repeated pastes as distinct layers even when their bytes match.
+  const records = [...unique, ...(collage?.layers.map(({ source }, i) => ({
+    file: source, fingerprint: "layer-" + i,
+  })) ?? [])];
+  const buffers = await canStoreBlobs(database) ? null : await Promise.all(records.map(item => item.file.arrayBuffer()));
   const transaction = database.transaction(["sessions", "files", "batchJobs", "batchOutputs"], "readwrite");
   const sessions = transaction.objectStore("sessions");
   const previous = await requestPromise(sessions.get(ACTIVE_SESSION_ID)) as StoredSession | undefined;
@@ -224,7 +237,7 @@ export async function replaceWorkspace(
   transaction.objectStore("batchJobs").clear();
   transaction.objectStore("batchOutputs").clear();
 
-  const fileIds = unique.map(({ file, fingerprint }, position) => {
+  const ids = records.map(({ file, fingerprint }, position) => {
     const id = `active:${position}:${fingerprint}`;
     const record: StoredFile = {
       id,
@@ -244,7 +257,11 @@ export async function replaceWorkspace(
     schemaVersion: SESSION_SCHEMA_VERSION,
     revision,
     updatedAt: Date.now(),
-    fileIds,
+    fileIds: ids.slice(0, unique.length),
+    collage: collage && {
+      selected: collage.selected,
+      layers: collage.layers.map((layer, i) => ({ ...layer, source: ids[unique.length + i] })),
+    },
     edit: cloneEdit(edit),
     cropRatio,
   };
@@ -263,12 +280,19 @@ export async function loadWorkspace(): Promise<WorkspaceSnapshot | null> {
   }
   try {
     const session = migrateSession(raw);
-    const requests = session.fileIds.map((id) => requestPromise(transaction.objectStore("files").get(id)) as Promise<StoredFile | undefined>);
+    const layerIds = session.collage?.layers.map(layer => layer.source) ?? [];
+    const requests = [...session.fileIds, ...layerIds].map((id) => requestPromise(transaction.objectStore("files").get(id)) as Promise<StoredFile | undefined>);
     const records = await Promise.all(requests);
     await transactionDone(transaction);
+    const originals = records.splice(session.fileIds.length);
     if (records.some((record) => !record)) throw new DOMException("元画像の一部が見つかりません", "DataError");
-    const files = records.map((record) => new File([record!.blob], record!.name, { type: record!.type, lastModified: record!.lastModified }));
-    return { files, edit: cloneEdit(session.edit), cropRatio: session.cropRatio, revision: session.revision, updatedAt: session.updatedAt };
+    const toFile = (record: StoredFile) => new File([record.blob], record.name, { type: record.type, lastModified: record.lastModified });
+    const files = records.map(record => toFile(record!));
+    const collage = session.collage && originals.length >= 2 && originals.every(Boolean) ? {
+      selected: session.collage.selected,
+      layers: session.collage.layers.map((layer, i) => ({ ...layer, source: toFile(originals[i]!) })),
+    } : undefined;
+    return { files, collage, edit: cloneEdit(session.edit), cropRatio: session.cropRatio, revision: session.revision, updatedAt: session.updatedAt };
   } catch (error) {
     await backupForRecovery(raw, error instanceof Error ? error.message : "migration failed");
     throw error;

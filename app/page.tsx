@@ -9,7 +9,7 @@ import { PasteButton } from "./paste";
 import { Collage } from "./collage";
 import { classifyError, issueFor, type AppIssue } from "./error-utils";
 import {
-  batchJobId, beginOrResumeBatch, clearWorkspace, loadBatchOutputs, loadWorkspace, pauseBatch, replaceWorkspace,
+  type CollageSnapshot, batchJobId, beginOrResumeBatch, clearWorkspace, loadBatchOutputs, loadWorkspace, pauseBatch, replaceWorkspace,
   requestPersistentStorage, saveBatchOutput, saveWorkspaceEdit, storageEstimate,
 } from "./persistence";
 import { APP_VERSION, applyWaitingUpdate, checkForUpdate, rollbackToPreviousVersion, type ReleaseInfo } from "./update-manager";
@@ -132,7 +132,8 @@ export default function Home() {
   const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
   const [rollbackAvailable, setRollbackAvailable] = useState(false);
 
-  const [collage, setCollage] = useState<SourceImage[] | null>(null);
+  const [collage, setCollage] = useState<{ images: SourceImage[]; restored?: CollageSnapshot } | null>(null);
+  const [savedCollage, setSavedCollage] = useState<CollageSnapshot>();
   const photoInput = useRef<HTMLInputElement>(null);
   const multiPhotoInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -204,6 +205,7 @@ export default function Home() {
       lastSavedEditRef.current = cloneEdit(snapshot.edit);
       setSource(loaded);
       setFiles(snapshot.files);
+      setSavedCollage(snapshot.collage);
       setEdit(restoredEdit);
       setCropRatio((["free", "original", "1:1", "4:3", "3:2", "16:9", "9:16"] as string[]).includes(snapshot.cropRatio) ? snapshot.cropRatio as CropRatio : "free");
       setDraftCrop({ ...restoredEdit.crop });
@@ -259,7 +261,7 @@ export default function Home() {
     return task;
   }, []);
 
-  const openFiles = useCallback(async (selected: File[], pasted = false) => {
+  const openFiles = useCallback(async (selected: File[], pasted = false, snapshot?: CollageSnapshot) => {
     const images = selected.filter(isLikelyImage);
     if (!images.length) {
       const names = selected.length ? `「${selected.map((file) => file.name).join("」「")}」` : "選択したファイル";
@@ -278,7 +280,8 @@ export default function Home() {
         ? { ...createInitialEdit(loaded.width, loaded.height, { ...recent, format: "image/png", targetBytes: 0 }), preserveEdges: true }
         : createSourceInitialEdit(loaded, recent);
       await saveQueueRef.current;
-      const stored = await replaceWorkspace(images, initial, "free");
+      const stored = await replaceWorkspace(images, initial, "free", snapshot);
+      setSavedCollage(snapshot);
       if (sourceRef.current) URL.revokeObjectURL(sourceRef.current.url);
       revisionRef.current = stored.revision;
       lastSavedEditRef.current = cloneEdit(initial);
@@ -306,7 +309,7 @@ export default function Home() {
     } finally { operationRef.current = false; setBusy(false); }
   }, [refreshStorageInfo, showToast]);
 
-  const pasteImages = useCallback(async (files: File[]) => {
+  const pasteImages = useCallback(async (files: File[], restored?: CollageSnapshot) => {
     if (files.length === 1) return openFiles(files, true);
     if (!files.length || operationRef.current) return;
     operationRef.current = true;
@@ -315,7 +318,7 @@ export default function Home() {
     try {
       for (const file of files) loaded.push(await loadImageFile(file));
       setIssue(null);
-      setCollage(loaded);
+      setCollage({ images: loaded, restored });
     } catch (error) {
       loaded.forEach(image => URL.revokeObjectURL(image.url));
       setIssue(classifyError(error));
@@ -377,7 +380,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!source || !edit || !canvasRef.current) return;
+    if (collage || !source || !edit || !canvasRef.current) return;
     let cancelled = false;
     const frame = requestAnimationFrame(() => {
       const cropEditing = tool === "crop";
@@ -396,7 +399,7 @@ export default function Home() {
       rendered.width = 0;
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [source, edit, comparing, tool]);
+  }, [source, edit, comparing, tool, collage]);
 
   // Use the same dimensions for preview, background share preparation and
   // the tap gesture. In particular, a preset may still be unconfirmed.
@@ -411,7 +414,7 @@ export default function Home() {
   }, [source, edit, draftCrop, tool]);
 
   useEffect(() => {
-    if (!source || !selectedEdit) {
+    if (collage || !source || !selectedEdit) {
       preparedShareRef.current = null;
       return;
     }
@@ -452,7 +455,7 @@ export default function Home() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [source, selectedEdit, tool, comparing]);
+  }, [source, selectedEdit, tool, comparing, collage]);
 
   useEffect(() => {
     if (!source || !selectedEdit || !saveOpen) return;
@@ -800,7 +803,7 @@ export default function Home() {
   const returnHome = useCallback(async () => {
     try { await persistImmediately(); } catch { /* issue is already shown */ }
     if (sourceRef.current) URL.revokeObjectURL(sourceRef.current.url);
-    setSource(null); setEdit(null); setHistory([]); setFuture([]); setTool(null); setSaveOpen(false);
+    setSavedCollage(undefined); setSource(null); setEdit(null); setHistory([]); setFuture([]); setTool(null); setSaveOpen(false);
   }, [persistImmediately]);
 
   const eraseSavedWorkspace = useCallback(async () => {
@@ -812,7 +815,7 @@ export default function Home() {
       lastSavedEditRef.current = null;
       autosaveBlockedRef.current = false;
       if (sourceRef.current) URL.revokeObjectURL(sourceRef.current.url);
-      setSource(null); setEdit(null); setFiles([]); setHistory([]); setFuture([]);
+      setSavedCollage(undefined); setSource(null); setEdit(null); setFiles([]); setHistory([]); setFuture([]);
       setHasSavedWorkspace(false); setSaveStatus("saved"); setMoreOpen(false); setIssue(null);
       refreshStorageInfo();
       showToast("端末内の作業データを削除しました");
@@ -974,8 +977,8 @@ export default function Home() {
   const issuePanel = issue && <section className="issue-card" role="alert"><div><small>{issue.code}</small><strong>{issue.title}</strong><p>{issue.message}</p><p className="issue-recovery">{issue.recovery}</p></div><button onClick={() => setIssue(null)}>閉じる</button></section>;
 
   if (collage) return <>
-    <Collage images={collage} close={() => setCollage(null)}
-      finish={file => openFiles([file])} fail={error => setIssue(classifyError(error))} />
+    <Collage images={collage.images} restored={collage.restored} close={() => setCollage(null)}
+      finish={(file, snapshot) => openFiles([file], false, snapshot)} fail={error => setIssue(classifyError(error))} />
     {issuePanel}
   </>;
 
@@ -991,7 +994,7 @@ export default function Home() {
             <span>写真を1枚選ぶ</span><small>通常はこちら</small>
           </button>
           <button className="secondary-action" onClick={() => multiPhotoInput.current?.click()} disabled={busy}>複数画像を選ぶ</button>
-          <button className="secondary-action collage-action" onClick={() => { setIssue(null); setCollage([]); }} disabled={busy}>複数画像を並べて1枚にする<small>貼り付け・写真</small></button>
+          <button className="secondary-action collage-action" onClick={() => { setIssue(null); setCollage({ images: [] }); }} disabled={busy}>複数画像を並べて1枚にする<small>貼り付け・写真</small></button>
           <button className="secondary-action" onClick={() => fileInput.current?.click()} disabled={busy}>ファイルから1枚選ぶ</button>
           <PasteButton disabled={busy} onImages={pasteImages} />
           {hasSavedWorkspace && <button className="secondary-action resume-action" onClick={() => void restoreSavedWorkspace(true)} disabled={busy}>最後の作業を再開</button>}
@@ -1047,6 +1050,8 @@ export default function Home() {
       <header className="topbar">
         <div className="header-navigation">
           <button className="icon-button back-button" aria-label="トップ画面へ戻る" onClick={() => void returnHome()}>‹</button>
+          {savedCollage && <button className="change-photo-button return-collage" disabled={busy}
+            onClick={() => void pasteImages(savedCollage.layers.map(layer => layer.source), savedCollage)}>並びに戻る</button>}
           <button className="change-photo-button" onClick={() => photoInput.current?.click()} disabled={busy}>写真を選び直す</button>
           <PasteButton compact disabled={busy || saveOpen || moreOpen || helpOpen} onImages={pasteImages}/>
         </div>
