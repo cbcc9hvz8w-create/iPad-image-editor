@@ -26,7 +26,7 @@ test("旧JPEG設定でもPNGファイル名を使う", () => {
   assert.equal(outputFilename("anything.jpg", edit, 9), "IMG_010_resized_320.png");
 });
 
-import { axisWeights, horizontal, vertical } from "../app/resample.ts";
+import { axisWeights, horizontal, vertical, enhanceRow } from "../app/resample.ts";
 
 test("拡大・縮小ともに端の画素まで重みを正規化する", () => {
   for (const [input, output] of [[1, 10], [1600, 1], [320, 1200], [1200, 320], [256, 256]]) {
@@ -71,4 +71,19 @@ test("旧版の容量制限に関係なく指定サイズと倍率をPNGに反�
   edit.outputWidth=320;
   edit.outputHeight=100;
   assert.deepEqual(exportDimensions(edit), {width:320,height:100});
+});
+
+test("縮小後の細線を強調し、平坦部や半透明の境界は保持する", () => {
+  const row = Uint8ClampedArray.of(220,220,220,255, 120,120,120,255, 220,220,220,255);
+  const out = new Uint8ClampedArray(row.length);
+  enhanceRow(row, row, row, out, .4);
+  assert.equal(out[4], 108);
+  assert.equal(out[7], 255);
+  row[7] = 128;
+  enhanceRow(row, row, row, out, .4);
+  assert.deepEqual(out, row);
+  row.fill(255);
+  row[4] = 253;
+  enhanceRow(row, row, row, out, .4);
+  assert.deepEqual(out, row);
 });

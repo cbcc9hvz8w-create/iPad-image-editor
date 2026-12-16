@@ -288,7 +288,7 @@ async function renderExport(source: SourceImage, edit: EditState, width: number,
   if ((sw === width && sh === height) || width * Math.ceil(6 * Math.max(1, sh / height) + 1) > 2_000_000) {
     return renderCanvas(source, edit, { width, height });
   }
-  const scaled = await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal);
+  const scaled = await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal, filters.sharpen === 0);
   if (JSON.stringify(transform) === JSON.stringify(DEFAULT_TRANSFORM)
       && JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS)) return scaled;
   try {

@@ -1,6 +1,6 @@
 declare const __APP_VERSION__: string;
 
-export const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "v1.13.0";
+export const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "v1.13.1";
 
 export type ReleaseInfo = {
   version: string;
