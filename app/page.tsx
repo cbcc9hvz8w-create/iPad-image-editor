@@ -3,7 +3,7 @@
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   cloneEdit, createInitialEdit, DEFAULT_FILTERS, DEFAULT_TRANSFORM, detectContentCrop, dimensionsForLongEdge, EditState, estimateBytes,
-  exportEdited, flattenCanvasScaleToPixels, formatBytes, FULL_CROP, loadImageFile, outputFilename, renderCanvas, SourceImage,
+  exportEdited, exportDimensions, flattenCanvasScaleToPixels, formatBytes, FULL_CROP, loadImageFile, outputFilename, renderCanvas, SourceImage,
 } from "./image-utils";
 import { PasteButton } from "./paste";
 import { Collage } from "./collage";
@@ -32,6 +32,19 @@ const RECENT_KEY = "snapcanvas-recent-v1";
 const PRESETS_KEY = "snapcanvas-presets-v1";
 const COPIED_KEY = "snapcanvas-copied-settings-v1";
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".heic", ".heif", ".tiff", ".tif", ".svg", ".jfif", ".svgz"];
+
+// Rich paste targets can use the requested display width. Keep the PNG
+// representation in the same clipboard item for image-only paste targets.
+function imageMarkup(png: Blob, width: number) {
+  return new Promise<Blob>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(new Blob([
+      `<img src="${reader.result}" width="${width}" style="width:${width}px;max-width:100%;height:auto">`
+    ], { type: "text/html" }));
+    reader.readAsDataURL(png);
+  });
+}
 
 function qualityName(quality: number) {
   if (quality >= 0.88) return "高画質";
@@ -390,7 +403,12 @@ export default function Home() {
         : resizePreviewing && previewDimensions
           ? { ...cloneEdit(previewEdit), outputWidth: previewDimensions.width, outputHeight: previewDimensions.height, transform: { ...DEFAULT_TRANSFORM } }
           : edit;
-      const rendered = renderCanvas(source, drawState, { before: comparing, maxEdge: 1400 });
+      // Match Retina displays without allocating a full camera-size canvas on every gesture.
+      const maxEdge = Math.min(3072, Math.max(1400, Math.ceil(Math.max(innerWidth, innerHeight) * devicePixelRatio)));
+      const preview = exportDimensions(source, drawState);
+      const rendered = renderCanvas(source, preview.retain && !cropEditing && !comparing
+        ? { ...drawState, outputWidth: preview.width, outputHeight: preview.height, textDetail: false }
+        : drawState, { before: comparing, maxEdge });
       if (cancelled || !canvasRef.current) return;
       const canvas = canvasRef.current;
       canvas.width = rendered.width;
@@ -437,7 +455,7 @@ export default function Home() {
           edit: preparedEdit,
         };
         // Replace the immediate preview with the final pixels once ready.
-        if (tool === "resize" && !comparing && result.width === canvasRef.current?.width && result.height === canvasRef.current.height) {
+        if (tool !== "crop" && !comparing && selectedEdit.transform.scale === 1 && !selectedEdit.transform.x && !selectedEdit.transform.y && result.width === canvasRef.current?.width && result.height === canvasRef.current.height) {
           const preview = new Image();
           const url = URL.createObjectURL(result.blob);
           preview.onload = () => {
@@ -838,7 +856,7 @@ export default function Home() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
-  const runExport = async (mode: "copy" | "share" | "photos") => {
+  const runExport = async (mode: "copy" | "share" | "photos", includeWidth = false) => {
     if (!source || !selectedEdit || operationRef.current) return;
     operationRef.current = true;
     setBusy(true);
@@ -859,8 +877,13 @@ export default function Home() {
         // generating the image takes longer than transient activation.
         if (!navigator.clipboard || typeof ClipboardItem === "undefined") throw new Error("このブラウザでは画像コピーを利用できません");
         const png = cached?.blob.type === "image/png" ? cached.blob : exportEdited(source, pngEdit).then(result => result.blob);
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-        showToast("画像をコピーしました。Goodnotesへ貼り付けできます");
+        const formats: Record<string, Blob | Promise<Blob>> = {};
+        if (includeWidth) {
+          formats["text/html"] = Promise.resolve(png).then(blob => imageMarkup(blob, preparedEdit.outputWidth));
+        }
+        formats["image/png"] = png;
+        await navigator.clipboard.write([new ClipboardItem(formats)]);
+        showToast(includeWidth ? "画像と表示幅をコピーしました。Ankiに貼り付けてください" : "画像をコピーしました。Goodnotesへ貼り付けできます");
         return;
       }
       const result = cached ?? await exportEdited(source, preparedEdit);
@@ -876,7 +899,9 @@ export default function Home() {
         showToast("この端末では写真共有を使えないため、ファイルとして保存しました", "warn");
       }
     } catch (error) {
-      if (mode !== "copy" && (error as DOMException)?.name === "NotAllowedError" && preparedShareRef.current) {
+      if (includeWidth) {
+        showToast("表示幅付きコピーが使えません。保存画面から画像だけをコピーできます", "warn");
+      } else if (mode !== "copy" && (error as DOMException)?.name === "NotAllowedError" && preparedShareRef.current) {
         showToast("画像の準備が完了しました。もう一度「写真へ保存」を押してください", "warn");
       } else if ((error as DOMException)?.name !== "AbortError") {
         setIssue(classifyError(error));
@@ -1049,6 +1074,35 @@ export default function Home() {
       ? previewResolution.dimensions
       : { width: flattened.outputWidth, height: flattened.outputHeight };
 
+  const plan = exportDimensions(source, flattenCanvasScaleToPixels(selectedEdit ?? edit));
+  const qualityControls = plan.reducing && (
+    <div className="quality-controls">
+      <div className="segmented">
+        <button aria-pressed={plan.retain} className={plan.retain ? "selected" : ""}
+          onClick={() => applyEdit(current => ({ ...current, retainPixels: true,
+            output: { ...current.output, format: "image/png", targetBytes: 0 } }))}>
+          画質優先 PNG<small>{plan.native.width} × {plan.native.height} px</small>
+        </button>
+        <button aria-pressed={!plan.retain} className={!plan.retain ? "selected" : ""}
+          onClick={() => applyEdit(current => ({ ...current, retainPixels: false }))}>
+          指定したpxで保存<small>{statusSize.width} × {statusSize.height} px</small>
+        </button>
+      </div>
+      {plan.retain
+        ? <>
+            <button className="anki-copy" onClick={() => void runExport("copy", true)} disabled={busy}>
+              Anki用にコピー（表示幅 {statusSize.width} px）
+            </button>
+            <p>写真には元の画素数で保存します。貼り付け先が表示幅を無視する場合は「指定したpxで保存」を使ってください。</p>
+          </>
+        : <label><input type="checkbox" checked={!!edit.textDetail && !edit.filters.sharpen}
+          onChange={event => {
+            const checked = event.target.checked;
+            applyEdit(current => ({ ...current, textDetail: checked, filters: { ...current.filters, sharpen: 0 } }));
+          }}/>縮小時に文字・細線を強調</label>}
+    </div>
+  );
+
   return (
     <main className="editor-shell">
       <header className="topbar">
@@ -1057,7 +1111,7 @@ export default function Home() {
           <button className="change-photo-button" onClick={() => photoInput.current?.click()} disabled={busy}>写真を選び直す</button>
           <PasteButton compact disabled={busy || saveOpen || moreOpen || helpOpen} onImage={pasteImage}/>
         </div>
-        <div className="size-pill"><small>画像の実寸{tool === "resize" && resolutionPreview !== null ? "（仮）" : tool === "crop" ? "（枠）" : scaled ? "（拡縮後）" : ""}</small><strong>{statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px</strong><span className={`save-state ${saveStatus}`}>{saveStatus === "saving" ? "保存中" : saveStatus === "error" ? "未保存" : "自動保存済み"}</span></div>
+        <div className="size-pill"><small>{plan.retain ? "表示サイズ" : "画像の実寸"}{tool === "resize" && resolutionPreview !== null ? "（仮）" : tool === "crop" ? "（枠）" : scaled ? "（拡縮後）" : ""}</small><strong>{statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px</strong><span className={`save-state ${saveStatus}`}>{saveStatus === "saving" ? "保存中" : saveStatus === "error" ? "未保存" : "自動保存済み"}</span></div>
         <div className="top-actions">
           <button className="icon-button" aria-label="元に戻す" disabled={!history.length} onClick={undo}>↶</button>
           <button className="icon-button" aria-label="やり直す" disabled={!future.length} onClick={redo}>↷</button>
@@ -1095,7 +1149,7 @@ export default function Home() {
             )}
           </div>
           <div className="stage-status">
-            {tool === "crop" ? <span className="crop-size-status">{draftCropPixels.width.toLocaleString()} × {draftCropPixels.height.toLocaleString()} px</span> : tool === "resize" && resolutionPreview !== null ? <span className="resolution-stage-status">仮表示: {previewResolution.label} · {previewResolution.dimensions.width.toLocaleString()} × {previewResolution.dimensions.height.toLocaleString()} px</span> : comparing ? <span className="compare-pill">BEFORE・元画像</span> : <span>出力 {statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px{scaled && `・倍率 ${Math.round(edit.transform.scale * 100)}%`}</span>}
+            {tool === "crop" ? <span className="crop-size-status">{draftCropPixels.width.toLocaleString()} × {draftCropPixels.height.toLocaleString()} px</span> : tool === "resize" && resolutionPreview !== null ? <span className="resolution-stage-status">{plan.retain ? "保存" : "仮表示"} · {plan.width.toLocaleString()} × {plan.height.toLocaleString()} px</span> : comparing ? <span className="compare-pill">BEFORE・元画像</span> : <span>出力 {plan.width.toLocaleString()} × {plan.height.toLocaleString()} px{scaled && `・倍率 ${Math.round(edit.transform.scale * 100)}%`}</span>}
           </div>
           {files.length > 1 && <button className="batch-chip" onClick={() => setSaveOpen(true)}>{files.length}枚を選択中</button>}
         </div>
@@ -1127,6 +1181,7 @@ export default function Home() {
 
           {tool === "resize" && <>
             <div className="trim-controls"><div className="trim-always-on"><span aria-hidden="true">✓</span><span><strong>元画像から高画質で変換</strong><small>{edit.preserveEdges ? "貼り付けた画像の余白も保持します" : "外周の余白は読み込み時に検出します"}</small></span></div><button onClick={trimOuterMargins}>背景を再検出</button></div>
+            {qualityControls}
             <div className="resolution-list" aria-label="解像度一覧">
               {RESOLUTIONS.map(([label, edge]) => {
                 const dims = edge === 0 ? originalCropDimensions : dimensionsForLongEdge(edge, sourceCropAspect);
@@ -1189,9 +1244,10 @@ export default function Home() {
         <section className="save-sheet" role="dialog" aria-modal="true" aria-label="保存前の確認">
           <div className="sheet-grabber" />
           <header><div><small>保存前の確認</small><h2>この内容で書き出します</h2></div><button onClick={() => setSaveOpen(false)}>×</button></header>
-          <div className="output-summary"><div><small>出力サイズ</small><strong>{statusSize.width.toLocaleString()} × {statusSize.height.toLocaleString()} px</strong></div><div><small>推定容量</small><strong>{estimating ? "計算中…" : `約 ${formatBytes(estimate)}`}</strong></div></div>
+          <div className="output-summary"><div><small>出力サイズ</small><strong>{plan.width.toLocaleString()} × {plan.height.toLocaleString()} px</strong></div><div><small>推定容量</small><strong>{estimating ? "計算中…" : `約 ${formatBytes(estimate)}`}</strong></div></div>
+          {qualityControls}
           <div className="save-grid">
-            <fieldset><legend>形式</legend><div className="segmented"><button className={edit.output.format === "image/png" ? "selected" : ""} onClick={() => applyEdit((current) => ({ ...current, output: { ...current.output, format: "image/png", targetBytes: 0 } }))}>PNG<small>可逆・透明対応</small></button><button className={edit.output.format === "image/jpeg" ? "selected" : ""} onClick={() => applyEdit((current) => ({ ...current, output: { ...current.output, format: "image/jpeg" } }))}>JPEG<small>容量を軽く</small></button></div></fieldset>
+            <fieldset><legend>形式</legend><div className="segmented"><button className={edit.output.format === "image/png" ? "selected" : ""} onClick={() => applyEdit((current) => ({ ...current, output: { ...current.output, format: "image/png", targetBytes: 0 } }))}>PNG<small>可逆・透明対応</small></button><button className={edit.output.format === "image/jpeg" ? "selected" : ""} onClick={() => applyEdit((current) => ({ ...current, retainPixels: false, output: { ...current.output, format: "image/jpeg" } }))}>JPEG<small>容量を軽く</small></button></div></fieldset>
             <fieldset className={edit.output.format === "image/png" ? "disabled-group" : ""}><legend>JPEG画質・{qualityName(edit.output.quality)}</legend><input type="range" min="30" max="100" value={Math.round(edit.output.quality * 100)} disabled={edit.output.format === "image/png"} onPointerDown={beginTransient} onPointerUp={endTransient} onChange={(event) => setEdit((current) => current ? { ...current, output: { ...current.output, quality: Number(event.target.value) / 100 } } : current)} /><div className="range-labels"><span>軽量</span><strong>{Math.round(edit.output.quality * 100)}%</strong><span>高画質</span></div></fieldset>
             <fieldset><legend>目標ファイル容量</legend><select value={[0,102400,512000,1048576,2097152].includes(edit.output.targetBytes) ? edit.output.targetBytes : -1} disabled={edit.output.format === "image/png"} onChange={(event) => { const value = Number(event.target.value); if (value === -1) { setEdit((current) => current ? { ...current, output: { ...current.output, targetBytes: customTarget * 1024 } } : current); } else applyEdit((current) => ({ ...current, output: { ...current.output, targetBytes: value } })); }}><option value="0">制限なし</option><option value="102400">100KB以下</option><option value="512000">500KB以下</option><option value="1048576">1MB以下</option><option value="2097152">2MB以下</option><option value="-1">カスタム</option></select>{edit.output.format === "image/jpeg" && ![0,102400,512000,1048576,2097152].includes(edit.output.targetBytes) && <label className="inline-input"><input type="number" inputMode="numeric" value={customTarget} onChange={(event) => { const value = Number(event.target.value); setCustomTarget(value); setEdit((current) => current ? { ...current, output: { ...current.output, targetBytes: value * 1024 } } : current); }} />KB以下</label>}<small>JPEGは画質を優先し、必要な場合だけ寸法も縮小します。</small></fieldset>
             <fieldset><legend>EXIF</legend><div className="segmented"><button className={edit.output.exif === "remove" ? "selected" : ""} onClick={() => applyEdit((current) => ({ ...current, output: { ...current.output, exif: "remove" } }))}>削除<small>位置情報も除去</small></button><button className={edit.output.exif === "keep" ? "selected" : ""} disabled={!source.exif || edit.output.format !== "image/jpeg"} onClick={() => applyEdit((current) => ({ ...current, output: { ...current.output, exif: "keep" } }))}>保持<small>{source.exif ? "JPEGのみ" : "情報なし"}</small></button></div></fieldset>
@@ -1199,7 +1255,7 @@ export default function Home() {
             <fieldset><legend>ファイル名</legend><div className="filename-row"><select value={edit.output.filenameMode} onChange={(event) => applyEdit((current) => ({ ...current, output: { ...current.output, filenameMode: event.target.value as EditState["output"]["filenameMode"] } }))}><option value="original">元ファイル名</option><option value="suffix">接尾辞を追加</option><option value="sequence">連番を付与</option></select><input aria-label="接尾辞" value={edit.output.suffix} onChange={(event) => setEdit((current) => current ? { ...current, output: { ...current.output, suffix: event.target.value } } : current)} /></div><small className="filename-preview">{outputFilename(source.file.name, edit)}</small></fieldset>
           </div>
           {!source.exif && edit.output.exif === "keep" && <p className="warning-box">元画像に保持できるEXIF情報がありません。</p>}
-          <div className="export-actions"><button className="copy-button" onClick={() => void runExport("photos")}><span>⇩</span><div><strong>写真へ保存</strong><small>最終画像の外周を除去して共有</small></div></button><div className="export-secondary"><button onClick={() => void runExport("copy")}>Goodnotes用にコピー</button><button onClick={() => void runExport("share")}>ほかのアプリへ</button></div></div>
+          <div className="export-actions"><button className="copy-button" onClick={() => void runExport("photos")}><span>⇩</span><div><strong>写真へ保存</strong><small>{plan.width} × {plan.height} px で共有</small></div></button><div className="export-secondary"><button onClick={() => void runExport("copy")}>Goodnotes用にコピー</button><button onClick={() => void runExport("share")}>ほかのアプリへ</button></div></div>
           <p className="photo-permission-note">「写真へ保存」はダウンロード画面を開きません。Appleの共有画面が出たら「画像を保存」を選んでください。Webアプリからこの最後の確認だけは省略できません。</p>
           {files.length > 1 && <div className="batch-box"><div><strong>{files.length}枚を同じ設定で一括処理</strong><small>1枚ずつ処理して順番を維持します</small></div><button onClick={() => void runBatch()}>一括書き出し</button></div>}
         </section>

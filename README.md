@@ -1,6 +1,12 @@
-# SnapCanvas v1.10.1
+# SnapCanvas v1.11.0
 
 iPadで保存済み画像をすばやく整え、Goodnotesなどへ渡すための完全オフライン画像編集PWAです。画像処理はブラウザ内で完結し、画像をサーバーへ送信しません。
+
+## v1.11.0の変更
+
+- 「解像度」で小さいサイズを選ぶと保存方法を選べます。「指定したpxで保存」は実際に画素数を減らします。縮小した資料の細い線を濃く見せるには「縮小時に文字・細線を強調」を選択します。画像の内容を補完する機能ではありません。
+- 「画質優先 PNG」は切り抜き後の元の画素数を保ちます。指定サイズを96dpi換算でPNGに記録します。「Anki用にコピー」は表示幅を指定したHTMLとPNGを同時に渡します。貼り付け先やOSが表示サイズを無視する場合、元のサイズで表示されます。
+- 画面の解像度に合わせてプレビュー上限を最大3072pxに引き上げました。
 
 ## v1.10.1の変更
 
@@ -73,7 +79,7 @@ iPadのWebアプリには、確認なしで写真ライブラリへ直接書き�
 
 ## GitHub Pagesへ手動公開する場合
 
-配布ZIPを解凍し、`SnapCanvas-v1.10.1`フォルダの中身だけを、GitHubリポジトリのルートへアップロードします。GitHubで **Settings → Pages** を開き、次のように設定します。
+配布ZIPを解凍し、`SnapCanvas-v1.11.0`フォルダの中身だけを、GitHubリポジトリのルートへアップロードします。GitHubで **Settings → Pages** を開き、次のように設定します。
 
 - Source: `Deploy from a branch`
 - Branch: `main`
@@ -108,7 +114,7 @@ pnpm build:pages
 pnpm package:pages
 ```
 
-`build:pages`でルート直下のHTMLとService Worker、assetsを更新します。`package:pages`でリポジトリの隣に`SnapCanvas-v1.10.1`フォルダを作ります。初回はHTTPSまたはlocalhostから起動してください。
+`build:pages`でルート直下のHTMLとService Worker、assetsを更新します。`package:pages`でリポジトリの隣に`SnapCanvas-v1.11.0`フォルダを作ります。初回はHTTPSまたはlocalhostから起動してください。
 
 ## 主な機能
 

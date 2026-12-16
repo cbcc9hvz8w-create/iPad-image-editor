@@ -55,3 +55,26 @@ test("縞模様を1pxに縮小しても特定の1点に偏らない", () => {
   assert.ok(Math.abs(output[0] - 127.5) <= 1);
   assert.equal(output[3], 255);
 });
+
+import { detailShift } from "../app/image-utils.ts";
+test("細線補正は均一な部分を保ち、明暗差を最大22階調に制限する", () => {
+  assert.equal(detailShift(80,320), 0);
+  assert.ok(detailShift(120,600) < 0);
+  assert.ok(detailShift(160,480) > 0);
+  assert.equal(detailShift(0,1020), -22);
+  assert.equal(detailShift(255,0), 22);
+});
+
+import { exportDimensions } from "../app/image-utils.ts";
+test("縮小後の表示サイズとPNGの画素数を分ける", () => {
+  const source = {width: 2000, height: 1600};
+  const edit = createInitialEdit(2000,1600,{}, {x: .25,y: .25,w:.5,h:.5});
+  edit.outputWidth = 250;
+  edit.outputHeight = 200;
+  assert.equal(exportDimensions(source, edit).width, 250);
+  edit.retainPixels = true;
+  assert.equal(exportDimensions(source, edit).width, 1000);
+  assert.equal(exportDimensions(source, edit).height, 800);
+  edit.output.format = "image/jpeg";
+  assert.equal(exportDimensions(source, edit).width, 250);
+});

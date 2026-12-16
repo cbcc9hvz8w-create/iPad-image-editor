@@ -13,6 +13,8 @@ export type OutputSettings = {
 };
 export type EditState = {
   preserveEdges?: boolean;
+  textDetail?: boolean;
+  retainPixels?: boolean;
   crop: Crop;
   outputWidth: number;
   outputHeight: number;
@@ -121,8 +123,15 @@ export async function loadImageFile(file: File): Promise<SourceImage> {
   return { file, image, width: image.naturalWidth, height: image.naturalHeight, url, exif: extractExif(buffer) };
 }
 
-function applySharpen(canvas: HTMLCanvasElement, amount: number) {
-  if (amount <= 0) return;
+// Bound the luminance correction so the detail mode doesn't create
+// strong halos. Apply the same shift to RGB and skip translucent edges.
+export function detailShift(center: number, neighbors: number) {
+  const contrast = center - neighbors / 4;
+  return Math.sign(contrast) * Math.min(22, Math.max(0, Math.abs(contrast) - 3) * 0.48);
+}
+
+function applySharpen(canvas: HTMLCanvasElement, amount: number, detail = false) {
+  if (amount <= 0 && !detail) return;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return;
   const width = canvas.width;
@@ -142,11 +151,19 @@ function applySharpen(canvas: HTMLCanvasElement, amount: number) {
     const out = new ImageData(new Uint8ClampedArray(source.data), width, source.height);
     const s = source.data;
     const d = out.data;
+    const luma = (i: number) => (54 * s[i] + 183 * s[i+1] + 19 * s[i+2]) / 256;
     const localStart = writeTop - readTop;
     const localEnd = localStart + writeHeight;
     for (let y = Math.max(1, localStart); y < Math.min(source.height - 1, localEnd); y += 1) {
       for (let x = 1; x < width - 1; x += 1) {
         const i = (y * width + x) * 4;
+        if (detail) {
+          const up = i - width * 4, down = i + width * 4;
+          if (Math.min(s[i+3], s[i-1], s[i+7], s[up+3], s[down+3]) < 255) continue;
+          const shift = detailShift(luma(i), luma(i-4) + luma(i+4) + luma(up) + luma(down));
+          for (let c = 0; c < 3; c++) d[i+c] = s[i+c] + shift;
+          continue;
+        }
         for (let c = 0; c < 3; c += 1) {
           d[i + c] = Math.max(0, Math.min(255,
             s[i + c] * center - strength * (s[i - 4 + c] + s[i + 4 + c] + s[i - width * 4 + c] + s[i + width * 4 + c])));
@@ -239,6 +256,9 @@ async function renderExport(source: SourceImage, edit: EditState, width: number,
     return renderCanvas(source, edit, { width, height, jpegBackground });
   }
   const scaled = await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal);
+  if (edit.textDetail && filters.sharpen === 0 && (width < sw || height < sh)) {
+    applySharpen(scaled, 0, true);
+  }
   if (!jpegBackground && JSON.stringify(transform) === JSON.stringify(DEFAULT_TRANSFORM)
       && JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS)) return scaled;
   try {
@@ -297,6 +317,9 @@ export function renderCanvas(
   else ctx.drawImage(source.image, sx, sy, sw, sh, -canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height);
   ctx.restore();
   if (f.sharpen > 0) applySharpen(canvas, f.sharpen);
+  else if (edit.textDetail && !options.scaled && (edit.outputWidth < sw || edit.outputHeight < sh)) {
+    applySharpen(canvas, 0, true);
+  }
   return canvas;
 }
 
@@ -336,16 +359,59 @@ function insertExif(jpeg: Blob, exif: Uint8Array): Promise<Blob> {
 
 export type ExportResult = { blob: Blob; width: number; height: number; quality: number; targetMet: boolean };
 
+// Write PNG physical pixel density without recompressing any image data.
+// A reader that respects pHYs can use the requested size at 96 CSS px/in.
+export async function withDensity(png: Blob, scaleX: number, scaleY: number) {
+  const chunk = new Uint8Array(21);
+  const view = new DataView(chunk.buffer);
+  view.setUint32(0, 9);
+  view.setUint32(4, 0x70485973); // pHYs
+  view.setUint32(8, Math.round(scaleX * 96 / 0.0254));
+  view.setUint32(12, Math.round(scaleY * 96 / 0.0254));
+  chunk[16] = 1;
+  let crc = 0xffffffff;
+  for (const value of chunk.subarray(4,17)) {
+    crc ^= value;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  view.setUint32(17, ~crc);
+  const parts: BlobPart[] = [png.slice(0, 33), chunk];
+  let start = 33;
+  for (let pos = start; pos + 12 <= png.size;) {
+    const header = new DataView(await png.slice(pos, pos + 8).arrayBuffer());
+    const type = header.getUint32(4);
+    if (type === 0x49444154) break; // IDAT
+    const next = pos + header.getUint32(0) + 12;
+    if (type === 0x70485973) {
+      parts.push(png.slice(start, pos));
+      start = next;
+    }
+    pos = next;
+  }
+  parts.push(png.slice(start));
+  return new Blob(parts, { type: "image/png" });
+}
+
+export function exportDimensions(source: Pick<SourceImage, "width" | "height">, edit: EditState) {
+  const native = cropPixelDimensions(source.width, source.height, edit.crop);
+  const reducing = edit.outputWidth <= native.width && edit.outputHeight <= native.height &&
+    (edit.outputWidth < native.width || edit.outputHeight < native.height);
+  const retain = reducing && !!edit.retainPixels && edit.output.format === "image/png";
+  return { reducing, retain, native, width: retain ? native.width : edit.outputWidth,
+    height: retain ? native.height : edit.outputHeight };
+}
+
 export async function exportEdited(source: SourceImage, edit: EditState, signal?: AbortSignal): Promise<ExportResult> {
   const isJpeg = edit.output.format === "image/jpeg";
-  let width = edit.outputWidth;
-  let height = edit.outputHeight;
+  const plan = exportDimensions(source, edit);
+  let { width, height } = plan;
   let quality = edit.output.quality;
   let blob: Blob;
-  let canvas = await renderExport(source, edit, width, height, signal);
+  let canvas = await renderExport(source, plan.retain ? { ...edit, textDetail: false } : edit, width, height, signal);
   width = canvas.width;
   height = canvas.height;
   blob = await canvasBlob(canvas, edit.output.format, quality);
+  if (plan.retain) blob = await withDensity(blob, width / edit.outputWidth, height / edit.outputHeight);
   const target = isJpeg ? edit.output.targetBytes : 0;
 
   if (target > 0 && blob.size > target) {
@@ -379,9 +445,10 @@ export async function exportEdited(source: SourceImage, edit: EditState, signal?
 }
 
 export async function estimateBytes(source: SourceImage, edit: EditState): Promise<number> {
-  const canvas = renderCanvas(source, edit, { maxEdge: 900, jpegBackground: edit.output.format === "image/jpeg" });
+  const { width, height } = exportDimensions(source, edit);
+  const canvas = renderCanvas(source, edit, { width, height, maxEdge: 900, jpegBackground: edit.output.format === "image/jpeg" });
   const blob = await canvasBlob(canvas, edit.output.format, edit.output.quality);
-  const fullPixels = edit.outputWidth * edit.outputHeight;
+  const fullPixels = width * height;
   const samplePixels = canvas.width * canvas.height;
   return Math.max(blob.size, Math.round(blob.size * Math.pow(fullPixels / samplePixels, 0.86)));
 }
