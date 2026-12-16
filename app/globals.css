@@ -1957,3 +1957,54 @@ fieldset input[type="number"],
   .topbar:has(.return-collage) .header-navigation { grid-column: 1 / -1; }
   .topbar:has(.return-collage) .size-pill { grid-column: 1; display: block; }
 }
+
+/* Scrolling in a 100% preview must never move the image in the edit. */
+.stage.inspecting { touch-action: auto; }
+.inspecting .canvas-wrap { visibility: hidden; }
+.pixel-view {
+  position: absolute; inset: 0 0 72px; overflow: auto; overscroll-behavior: contain;
+  display: flex; touch-action: pan-x pan-y;
+}
+.pixel-view > * { margin: auto; flex: none; max-width: none; max-height: none; }
+.pixel-view img { display: block; user-select: none; }
+.pixel-view span { padding: 12px; background: white; border-radius: 12px; }
+.pixel-controls, .layer-info {
+  background: #18202eee; color: white; border: 0; border-radius: 16px;
+  width: max-content; max-width: calc(100% - 8px); text-align: center;
+  font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums;
+}
+.pixel-controls {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  padding: 4px; gap: 2px; bottom: 5px; white-space: normal;
+}
+.pixel-controls button {
+  background: transparent; color: inherit; border: 0; font: inherit;
+  border-radius: 11px; min-height: 38px; padding: 5px 9px;
+}
+.pixel-controls button[aria-pressed=true] { background: #2363d6; }
+.pixel-controls button:nth-child(3) { background: #ffffff26; font-weight: 700; }
+.pixel-controls small,.layer-info small { display: block; width: 100%; color: #dee9ff; font-size: 11px; }
+.layer-info { position: absolute; z-index: 4; top: 5px; padding: 7px 12px; left: 50%; transform: translateX(-50%); }
+.collage-editor .pixel-view { inset: 56px 0 52px; }
+.stage:has(.pixel-controls) { padding: 8px 12px 74px; grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.stage:has(.pixel-controls) .canvas-wrap { min-height: 0; min-width: 0; }
+.stage:has(.pixel-controls) canvas { position: absolute; inset: 0; max-height: 100%; }
+@media (max-width: 700px) {
+  .pixel-controls { font-size: 10px; }
+  .pixel-controls button { padding: 3px; }
+  .pixel-controls small { font-size: 10px; }
+}
+/* Match the crop handles to the visible pixels even in a short split view. */
+@supports (height: 1cqh) {
+  .stage:has(.pixel-controls) { container-type: size; }
+  .stage:has(.pixel-controls) .canvas-wrap {
+    width: min(100%, calc(100cqh * var(--canvas-ratio)), var(--resolution-preview-width));
+  }
+  .stage:has(.crop-layer) .canvas-wrap {
+    width: min(100%, calc(100cqh * var(--canvas-ratio)));
+  }
+  @container (max-width: 440px) {
+    .pixel-controls { font-size: 10px; }
+    .pixel-controls button { padding: 3px; }
+  }
+}

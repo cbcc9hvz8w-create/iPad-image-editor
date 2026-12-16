@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { canvasBlob, loadImageFile, type SourceImage } from "./image-utils";
 import type { CollageSnapshot } from "./persistence";
+import { PixelView, pixels } from "./pixel-view";
 import { PasteButton } from "./paste";
 
 function arrange(images: SourceImage[]) {
@@ -74,6 +75,8 @@ export function Collage({ images, restored, close, finish, fail }: {
   const owned = useRef(new Set(images));
   const pending = useRef(false);
   const count = layout.layers.length;
+  const layer = layout.layers[selected];
+  const [inspect, setInspect] = useState(false);
   const busy = saving || adding;
   const canvas = useRef<HTMLCanvasElement>(null);
   const points = useRef(new Map<number, { x: number; y: number }>()).current;
@@ -96,6 +99,7 @@ export function Collage({ images, restored, close, finish, fail }: {
       const next = reflow(layout, [...layout.layers.map(layer => layer.source), ...loaded]);
       loaded.forEach(image => owned.current.add(image));
       setLayout(next);
+      setInspect(false);
       setSelected(next.layers.length - 1);
     } catch (error) {
       loaded.forEach(image => URL.revokeObjectURL(image.url));
@@ -107,6 +111,7 @@ export function Collage({ images, restored, close, finish, fail }: {
   }
 
   function remove() {
+    setInspect(false);
     const source = layout.layers[selected]?.source;
     if (!source || busy) return;
     points.clear();
@@ -196,7 +201,12 @@ export function Collage({ images, restored, close, finish, fail }: {
       <div className="size-pill"><small>画像を並べる</small><strong>{count}枚</strong></div>
       <button className="done-button" style={{justifySelf:"end"}} onClick={() => save(false)} disabled={busy || count < 2}>この並びで編集</button>
     </header>
-    <section className="workspace"><div className="stage">
+    <section className="workspace"><div className={inspect && layer ? "stage inspecting" : "stage"}>
+      {inspect && layer && <PixelView image={layer.source.url} size={layer.source} label="選択画像の原寸"/>}
+      {layer && <button className="layer-info" onClick={() => setInspect(!inspect)}>
+        {inspect ? "原寸 100%・並びに戻る" : `元画像 ${pixels(layer.source)} ・原寸表示`}
+        <small>配置 {pixels({width:layer.width * layer.scale,height:layer.height * layer.scale})} ／ 合成 {pixels(layout)}</small>
+      </button>}
       {!count && <div className="collage-intro">
         <strong>コピーした画像を貼り付け</strong>
         <p>画像をコピーするたびに、下の「貼り付け」を押してください。写真からも追加できます。</p>

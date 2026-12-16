@@ -6,6 +6,7 @@ import {
   exportEdited, exportDimensions, flattenCanvasScaleToPixels, formatBytes, FULL_CROP, loadImageFile, outputFilename, renderCanvas, SourceImage,
 } from "./image-utils";
 import { PasteButton } from "./paste";
+import { PixelView, pixels } from "./pixel-view";
 import { Collage } from "./collage";
 import { classifyError, issueFor, type AppIssue } from "./error-utils";
 import {
@@ -122,6 +123,9 @@ export default function Home() {
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; started: number } | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [presetName, setPresetName] = useState("");
+  const [view, setView] = useState<"fit" | "original" | "output">("fit");
+  const [proof, setProof] = useState<{ key: string; blob: Blob | null }>();
+  useEffect(() => { setView("fit"); }, [source]);
   const [previewAspect, setPreviewAspect] = useState(1);
   const [hydrated, setHydrated] = useState(false);
   const [hasSavedWorkspace, setHasSavedWorkspace] = useState(false);
@@ -414,6 +418,7 @@ export default function Home() {
   }, [source, edit, draftCrop, tool]);
 
   useEffect(() => {
+    setProof(undefined);
     if (collage || !source || !selectedEdit) {
       preparedShareRef.current = null;
       return;
@@ -434,6 +439,7 @@ export default function Home() {
           targetMet: result.targetMet,
           edit: preparedEdit,
         };
+        setProof({ key, blob: result.blob });
         // Replace the immediate preview with the final pixels once ready.
         if (tool !== "crop" && !comparing && selectedEdit.transform.scale === 1 && !selectedEdit.transform.x && !selectedEdit.transform.y && result.width === canvasRef.current?.width && result.height === canvasRef.current.height) {
           const preview = new Image();
@@ -448,7 +454,7 @@ export default function Home() {
           preview.onerror = () => URL.revokeObjectURL(url);
           preview.src = url;
         }
-      }).catch(() => undefined);
+      }).catch(() => { if (!cancelled) setProof({ key, blob: null }); });
     }, 220);
     return () => {
       cancelled = true;
@@ -506,18 +512,28 @@ export default function Home() {
 
   const switchTool = (next: Tool) => {
     if (next === "crop" && edit) setDraftCrop({ ...edit.crop });
+    setView(next === "resize" && tool !== next ? "output" : "fit");
     setTool((current) => current === next ? null : next);
   };
 
   const cancelCrop = () => {
+    setView("fit");
     if (edit) setDraftCrop({ ...edit.crop });
     setTool(null);
   };
 
   const setResolution = (longEdge: number) => {
     if (!source || !edit) return;
+    if (longEdge === 0) {
+      applyEdit(current => ({ ...current, crop: { ...FULL_CROP }, preserveEdges: true,
+        outputWidth: source.width, outputHeight: source.height, transform: { ...DEFAULT_TRANSFORM } }));
+      setDraftCrop({ ...FULL_CROP });
+      setView("output");
+      return;
+    }
     const prepared = applyAutomaticCrop(source, edit);
-    const next = resolutionOutputEdit(source, edit, longEdge);
+    if (view === "original") setView("output");
+    const next = resolutionOutputEdit(source, edit, longEdge < 0 ? 0 : longEdge);
     const detectedCrop = next.crop;
     applyEdit((current) => ({
       ...current,
@@ -532,6 +548,7 @@ export default function Home() {
 
   const setCustomWidth = (width: number) => {
     if (!source) return;
+    if (view === "original") setView("output");
     setEdit((current) => {
       if (!current) return current;
       const prepared = applyAutomaticCrop(source, current);
@@ -542,6 +559,7 @@ export default function Home() {
 
   const setCustomHeight = (height: number) => {
     if (!source) return;
+    if (view === "original") setView("output");
     setEdit((current) => {
       if (!current) return current;
       const prepared = applyAutomaticCrop(source, current);
@@ -595,6 +613,7 @@ export default function Home() {
       outputHeight: Math.max(1, Math.round(source.height * draftCrop.h)),
       transform: { ...DEFAULT_TRANSFORM },
     }));
+    setView("fit");
     setTool(null);
     showToast("画像データのトリミングを反映しました");
   };
@@ -921,10 +940,12 @@ export default function Home() {
     setBusy(true); cancelBatchRef.current = false;
     const display = flattenCanvasScaleToPixels(selectedEdit ?? edit);
     const targetLongEdge = Math.max(display.outputWidth, display.outputHeight);
+    const native = edit.preserveEdges && isFullCrop(display.crop) &&
+      display.outputWidth === source?.width && display.outputHeight === source?.height;
     const batchStarted = Date.now();
     let jobId = "";
     try {
-      jobId = "adaptive-png:" + await batchJobId(files, display);
+      jobId = (native ? "original-png:" : "adaptive-png:") + await batchJobId(files, display);
       const job = await beginOrResumeBatch(jobId, files.length);
       setBatchProgress({ current: job.completed, total: files.length, started: batchStarted });
       if (job.completed) showToast(`${job.completed}枚目の続きから再開します`);
@@ -933,8 +954,8 @@ export default function Home() {
         setBatchProgress({ current: index + 1, total: files.length, started: batchStarted });
         const item = await loadImageFile(files[index]);
         try {
-          const itemCrop = detectContentCrop(item);
-          const dims = dimensionsForLongEdge(targetLongEdge, (item.width * itemCrop.w) / (item.height * itemCrop.h));
+          const itemCrop = edit.preserveEdges ? FULL_CROP : detectContentCrop(item);
+          const dims = native ? item : dimensionsForLongEdge(targetLongEdge, (item.width * itemCrop.w) / (item.height * itemCrop.h));
           const batchEdit = { ...cloneEdit(edit), crop: itemCrop, outputWidth: dims.width, outputHeight: dims.height, transform: { ...DEFAULT_TRANSFORM } };
           const result = await exportEdited(item, batchEdit);
           const output = new File([result.blob], outputFilename(files[index].name, batchEdit, index), { type: "image/png" });
@@ -1036,6 +1057,8 @@ export default function Home() {
   const scaled = Math.abs(edit.transform.scale - 1) > .0001;
   const statusSize = tool === "crop" ? draftCropPixels : exportDimensions(flattened);
   const plan = statusSize;
+  const proofKey = selectedEdit ? shareCacheKey(source, selectedEdit) : "";
+  const outputProof = proof?.key === proofKey ? proof.blob : undefined;
   const ankiCopy = (
     <div className="quality-controls">
       <button className="anki-copy" onClick={() => void runExport("copy", true)} disabled={busy}>
@@ -1067,7 +1090,11 @@ export default function Home() {
       <input ref={photoInput} hidden type="file" accept="image/*" onChange={onFileSelection} />
 
       <section className={`workspace ${tool ? "panel-visible" : ""}`}>
-        <div className="stage">
+        <div className={view === "fit" ? "stage" : "stage inspecting"}>
+          {view === "original" && <PixelView image={source.url} size={source} label="元画像の原寸"/>}
+          {view === "output" && (outputProof === null
+            ? <div className="pixel-view"><span>原寸画像を準備できません。全体表示に戻してください。</span></div>
+            : <PixelView key={proofKey} image={outputProof ?? null} size={plan} label="出力の原寸"/>)}
           <div ref={canvasWrapRef} className={`canvas-wrap ${showingNativeResolutionPreview ? "resolution-native" : ""}`} style={{ aspectRatio: String(previewAspect), "--canvas-ratio": String(previewAspect), "--resolution-preview-width": `${edit.outputWidth}px` } as CSSProperties}>
             <canvas
               ref={canvasRef}
@@ -1092,8 +1119,11 @@ export default function Home() {
               </div>
             )}
           </div>
-          <div className="stage-status">
-            {tool === "crop" ? <span className="crop-size-status">{draftCropPixels.width.toLocaleString()} × {draftCropPixels.height.toLocaleString()} px</span> : comparing ? <span className="compare-pill">BEFORE・元画像</span> : <span>出力 {plan.width.toLocaleString()} × {plan.height.toLocaleString()} px{scaled && `・倍率 ${Math.round(edit.transform.scale * 100)}%`}</span>}
+          <div className="stage-status pixel-controls">
+            <button aria-pressed={view === "original"} onClick={() => setView(view === "original" ? "fit" : "original")}>元画像 {pixels(source)}</button>
+            <button aria-pressed={view === "output"} onClick={() => setView(view === "output" ? "fit" : "output")}>{tool === "crop" ? "切り取り" : "出力"} {pixels(plan)}</button>
+            <button onClick={() => setView(view === "fit" ? "output" : "fit")}>{view === "fit" ? "原寸表示" : "全体表示"}</button>
+            <small>{view !== "fit" ? "原寸 100%・スクロールで移動" : comparing ? "BEFORE・元画像" : scaled ? `倍率 ${Math.round(edit.transform.scale * 100)}%` : "画面に合わせて表示"}</small>
           </div>
           {files.length > 1 && <button className="batch-chip" onClick={() => setSaveOpen(true)}>{files.length}枚を選択中</button>}
         </div>
@@ -1101,7 +1131,7 @@ export default function Home() {
         {tool && <aside className="tool-panel">
           <div className="panel-heading">
             <div><small>{tool === "resize" ? "タップですぐに反映" : tool === "crop" ? "画像データを実際に切り取り" : "非破壊でリアルタイム反映"}</small><h2>{{ crop: "トリミング", resize: "画像サイズ", brightness: "明るさ", effects: "エフェクト", transform: "変形" }[tool]}</h2></div>
-            <button className="close-panel" aria-label={tool === "crop" ? "トリミングをキャンセル" : "パネルを閉じる"} onClick={() => tool === "crop" ? cancelCrop() : setTool(null)}>×</button>
+            <button className="close-panel" aria-label={tool === "crop" ? "トリミングをキャンセル" : "パネルを閉じる"} onClick={() => tool === "crop" ? cancelCrop() : switchTool(tool)}>×</button>
           </div>
 
           {tool === "crop" && <>
@@ -1124,14 +1154,15 @@ export default function Home() {
           </>}
 
           {tool === "resize" && <>
-            <div className="trim-controls"><div className="trim-always-on"><span aria-hidden="true">✓</span><span><strong>指定サイズでPNG保存</strong><small>{edit.preserveEdges ? "貼り付けた画像の余白も保持します" : "外周の余白は読み込み時に検出します"}</small></span></div><button onClick={trimOuterMargins}>背景を再検出</button></div>
+            <div className="trim-controls"><div className="trim-always-on"><span aria-hidden="true">✓</span><span><strong>指定サイズでPNG保存</strong><small>{edit.preserveEdges ? "外周の余白も保持します" : "外周の余白は読み込み時に検出します"}</small></span></div><button onClick={trimOuterMargins}>背景を再検出</button></div>
             {ankiCopy}
             <div className="resolution-list" aria-label="画像サイズ一覧">
               {RESOLUTIONS.map(([label, edge]) => {
-                const dims = edge === 0 ? originalCropDimensions : dimensionsForLongEdge(edge, sourceCropAspect);
-                const active = statusSize.width === dims.width && statusSize.height === dims.height;
-                return <button key={label} className={active ? "selected" : ""} onClick={() => setResolution(edge)}><span><strong>{label}</strong><small>{edge === 0 ? "元の大きさ" : `長辺 ${edge.toLocaleString()}px`}</small></span><b>{dims.width.toLocaleString()} × {dims.height.toLocaleString()} px</b>{active && <em>現在</em>}</button>;
+                const dims = edge === 0 ? source : dimensionsForLongEdge(edge, sourceCropAspect);
+                const active = (edge !== 0 || isFullCrop(edit.crop)) && statusSize.width === dims.width && statusSize.height === dims.height;
+                return <button key={label} className={active ? "selected" : ""} onClick={() => setResolution(edge)}><span><strong>{label}</strong><small>{edge === 0 ? "余白・切り取りを戻す" : `長辺 ${edge.toLocaleString()}px`}</small></span><b>{dims.width.toLocaleString()} × {dims.height.toLocaleString()} px</b>{active && <em>現在</em>}</button>;
               })}
+              {!isFullCrop(edit.crop) && <button onClick={() => setResolution(-1)}><strong>切り取り原寸</strong><b>{pixels(originalCropDimensions)}</b></button>}
             </div>
             <div className="custom-size">
               <label>幅<input inputMode="numeric" type="number" value={statusSize.width} onFocus={event => { beginTransient(); event.currentTarget.select(); }} onBlur={endTransient} onChange={(event) => setCustomWidth(Math.max(1, Math.round(Number(event.target.value))))} /><span>px</span></label>
@@ -1186,6 +1217,7 @@ export default function Home() {
         <section className="save-sheet" role="dialog" aria-modal="true" aria-label="保存前の確認">
           <div className="sheet-grabber" />
           <header><div><small>保存前の確認</small><h2>この内容で書き出します</h2></div><button onClick={() => setSaveOpen(false)}>×</button></header>
+          <p>元画像 {pixels(source)}</p>
           <div className="output-summary"><div><small>PNG保存サイズ</small><strong>{plan.width.toLocaleString()} × {plan.height.toLocaleString()} px</strong></div><div><small>推定容量</small><strong>{estimating ? "計算中…" : `約 ${formatBytes(estimate)}`}</strong></div></div>
           {ankiCopy}
           <div className="save-grid" style={{ gridTemplateColumns: "1fr" }}>
