@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createInitialEdit, cropPixelDimensions, dimensionsForLongEdge, outputFilename } from "../app/image-utils.ts";
+import { createInitialEdit, cropPixelDimensions, dimensionsForLongEdge, outputFilename, layerBounds } from "../app/image-utils.ts";
 
 test("640×623を長辺320pxへ表示サイズを変更する", () => {
   assert.deepEqual(dimensionsForLongEdge(320, 640 / 623), { width: 320, height: 312 });
@@ -204,5 +204,107 @@ test("中間色の細い線を残し、強い段差の片側には縁取りを�
     const row = Uint8ClampedArray.from([left,center,right].flatMap(v => [v,v,v,255]));
     enhanceRow(row,row,row,out,.4);
     assert.equal(out[4],expected);
+  }
+});
+
+test("透明な余白に線の残像を作らず、縦横とも細線の面積と色を保つ", () => {
+  const ink = [15, 75, 235, 255];
+  for (const src of [31, 48, 91, 128]) {
+    const dst = 16;
+    const axis = axisWeights(src, dst);
+    for (let phase = 0; phase <= Math.ceil(src / dst); phase++) {
+      const pos = Math.floor(src / 2) + phase;
+      const pixels = new Uint8ClampedArray(src * 4);
+      pixels.set(ink, pos * 4);
+      const scan = new Float32Array(dst * 4);
+      horizontal(pixels, axis, scan);
+      const rows = Array.from({length:src}, (_, i) => i === pos
+        ? Float32Array.of(15*255,75*255,235*255,255) : new Float32Array(4));
+      const converted = new Uint8ClampedArray(dst * 4);
+      vertical([scan], Float32Array.of(1), converted);
+      axis.forEach(({ start, weights, coverage }, i) => {
+        const lo = i * src/dst, hi = (i + 1) * src/dst;
+        const area = Math.max(0, Math.min(hi, pos + 1) - Math.max(lo, pos));
+        const alpha = 255 * area * dst/src;
+        const column = new Uint8ClampedArray(4);
+        vertical(rows.slice(start, start + weights.length), weights, column, undefined, coverage);
+        assert.ok(Math.abs(column[3] - alpha) <= 0.501);
+        if (area === 0) assert.equal(column[3], 0);
+        if (alpha > 0.5) assert.deepEqual([...column.slice(0,3)], ink.slice(0,3));
+        assert.deepEqual(column, converted.slice(4*i,4*i+4));
+      });
+    }
+  }
+});
+
+test("密着した3枚を縮小・切り取りしても端が一致し、1pxの透明な隙間を作らない", () => {
+  const frames = [{x:0,y:0},{x:65,y:77}];
+  for (const origin of frames) for (const side of [160,320,427,640,693,1024,3200]) {
+    const r = side / 1344;
+    const rects = [224,672,1120].map(center => layerBounds({
+      x:center, y:center, width:448, height:448, scale:1, source:null,
+    }, origin, r, r));
+    for (let i=1; i<3; i++) {
+      assert.equal(rects[i-1].x + rects[i-1].width, rects[i].x);
+      assert.equal(rects[i-1].y + rects[i-1].height, rects[i].y);
+    }
+    assert.equal(rects[2].x + rects[2].width, Math.round((1344-origin.x)*r));
+  }
+});
+
+test("拡大したレイヤーを一部だけ描いても元と同じ位置を参照する", () => {
+  for (const [input, output] of [[1200, 640], [311, 1700], [800, 800]]) {
+    for (const doc of [false,true]) {
+      const all = axisWeights(input,output,doc);
+      assert.deepEqual(axisWeights(input, output, doc, 117, 223), all.slice(117,340));
+    }
+  }
+});
+
+test("画面の外のごく細い画像は縮小しても左上の画素に入らない", () => {
+  const box = layerBounds({ source:null, x:-1.8, y:-1.8, width:3.2, height:3.2, scale:1 }, {x:0,y:0}, .1, .1);
+  assert.ok(box.x + box.width <= 0 && box.y + box.height <= 0);
+});
+
+test("白地の黄色と黒地の青の1px線が1/8縮小後も各位置で見分けられる", () => {
+  const axis = axisWeights(128, 16, true);
+  for (let phase = 0; phase < 8; phase++) {
+    const samples = [];
+    for (const bg of [0,255]) {
+      const pixels = Uint8ClampedArray.from({length:128*4}, (_, i) => i%4 === 3 ? 255 : bg);
+      pixels[4 * (64 + phase) + 2] = 255 - bg;
+      const scan = new Float32Array(80);
+      const row = new Uint8ClampedArray(64);
+      const out = new Uint8ClampedArray(64);
+      const variance = new Float32Array(16);
+      horizontal(pixels,axis,scan);
+      vertical([scan],Float32Array.of(1),row,variance);
+      restoreStrokes(row,row,row,out,variance,1,[bg,bg,bg]);
+      assert.equal(out[32],bg);
+      assert.equal(out[33],bg);
+      assert.ok(Math.abs(out[34] - bg) >= 34);
+      assert.equal(out[35],255);
+      samples.push(out[34]);
+    }
+    assert.ok(Math.abs(samples[0] + samples[1] - 255) <= 1);
+  }
+});
+
+test("写真の強い明暗境界で縮小前の明暗の幅を大きく超えない", () => {
+  for (const scale of [2,4,6]) {
+    const axis = axisWeights(32*scale,32);
+    for (let phase = 0; phase < scale; phase++) {
+      const pixels = Uint8ClampedArray.from({length:128*scale},
+        (_,i) => i%4 === 3 ? 255 : Math.floor(i/4) < 16*scale + phase ? 50 : 180);
+      const scan = new Float32Array(128);
+      const row = new Uint8ClampedArray(128);
+      const out = new Uint8ClampedArray(128);
+      horizontal(pixels,axis,scan);
+      vertical([scan],Float32Array.of(1),row);
+      enhanceRow(row,row,row,out,0.55*(1-1/scale));
+      assert.ok(out.every((v,i) => i%4 === 3 ? v === 255 : v >= 47 && v <= 183));
+      assert.equal(out[0],50);
+      assert.equal(out[124],180);
+    }
   }
 });

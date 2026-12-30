@@ -198,6 +198,7 @@ export default function Home() {
         return;
       }
       const loaded = await loadImageFile(snapshot.files[0]);
+      loaded.layers = snapshot.collage?.layers;
       const restoredEdit = applyAutomaticCrop(
         loaded,
         snapshot.edit,
@@ -278,6 +279,7 @@ export default function Home() {
     let loaded: SourceImage | null = null;
     try {
       loaded = await loadImageFile(images[0]);
+      loaded.layers = snapshot?.layers;
       let recent: Partial<EditState["output"]> = {};
       try { recent = JSON.parse(localStorage.getItem(RECENT_KEY) || "{}").output || {}; } catch { /* defaults */ }
       const initial = pasted

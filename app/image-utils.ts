@@ -21,7 +21,11 @@ export type EditState = {
   filters: Filters;
   output: OutputSettings;
 };
+export type PlacedImage<T> = {
+  source: T; x: number; y: number; width: number; height: number; scale: number;
+};
 export type SourceImage = {
+  layers?: PlacedImage<File>[];
   file: File;
   image: HTMLImageElement;
   width: number;
@@ -147,6 +151,10 @@ function applySharpen(canvas: HTMLCanvasElement, amount: number) {
     for (let y = Math.max(1, localStart); y < Math.min(source.height - 1, localEnd); y += 1) {
       for (let x = 1; x < width - 1; x += 1) {
         const i = (y * width + x) * 4;
+        // A transparent neighbour has no meaningful straight RGB value.
+        // Excluding it avoids bright outlines on cut-outs and pasted PNGs.
+        if (s[i + 3] !== 255 || s[i - 4 + 3] !== 255 || s[i + 4 + 3] !== 255 ||
+            s[i - width * 4 + 3] !== 255 || s[i + width * 4 + 3] !== 255) continue;
         for (let c = 0; c < 3; c += 1) {
           d[i + c] = Math.max(0, Math.min(255,
             s[i + c] * center - strength * (s[i - 4 + c] + s[i + 4 + c] + s[i - width * 4 + c] + s[i + width * 4 + c])));
@@ -277,18 +285,94 @@ export function canvasBlob(canvas: HTMLCanvasElement, type: "image/png" | "image
 
 export type ExportResult = { blob: Blob; width: number; height: number; quality: number; targetMet: boolean };
 
+// Snap shared edges, not centres or widths. Adjacent layers must meet on
+// the same output pixel even when the scale is a non-integer ratio.
+export function layerBounds(layer: PlacedImage<unknown>, origin = { x: 0, y: 0 }, rx = 1, ry = 1) {
+  const halfWidth = layer.width * layer.scale / 2;
+  const halfHeight = layer.height * layer.scale / 2;
+  const left = Math.round((layer.x - halfWidth - origin.x) * rx);
+  const top = Math.round((layer.y - halfHeight - origin.y) * ry);
+  const right = Math.round((layer.x + halfWidth - origin.x) * rx);
+  const bottom = Math.round((layer.y + halfHeight - origin.y) * ry);
+  // Subpixel layers belong to the pixel containing their centre. This
+  // also prevents an off-screen sliver from reappearing at the origin.
+  return {
+    x: left === right ? Math.floor((layer.x - origin.x) * rx) : left,
+    y: top === bottom ? Math.floor((layer.y - origin.y) * ry) : top,
+    width: Math.max(1, right - left),
+    height: Math.max(1, bottom - top),
+  };
+}
+
+// Bound the working set of horizontal scanlines for extreme aspect changes.
+function exceedsRowBudget(width: number, sourceHeight: number, outputHeight: number) {
+  return width * Math.ceil(6 * Math.max(1, sourceHeight / outputHeight) + 1) > 2_000_000;
+}
+
+// Render from the original layers once at the final resolution. A canvas
+// clipped at the viewport keeps a zoomed layer from allocating a huge bitmap.
+export async function renderLayers(layers: PlacedImage<File | SourceImage>[],
+  frame: { x: number; y: number; width: number; height: number },
+  width: number, height: number, signal?: AbortSignal, autoDetail = true) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const rx = width / frame.width, ry = height / frame.height;
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvasを利用できません");
+    ctx.imageSmoothingQuality = "high";
+    for (const layer of layers) {
+      if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+      const { x, y, width: w, height: h } = layerBounds(layer, frame, rx, ry);
+      const left = Math.max(0, x), top = Math.max(0, y);
+      const visible = {
+        x: left - x, y: top - y,
+        width: Math.min(width, x + w) - left, height: Math.min(height, y + h) - top,
+      };
+      if (visible.width <= 0 || visible.height <= 0) continue;
+
+      // While editing a saved collage, decode only the current layer.
+      const input = layer.source;
+      const image = "image" in input ? input : await loadImageFile(input);
+      try {
+        if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+        if ((w === image.width && h === image.height) ||
+            exceedsRowBudget(visible.width, image.height, h)) {
+          ctx.drawImage(image.image, x, y, w, h);
+          continue;
+        }
+        const part = await resizeCrop(image.image, 0, 0, image.width, image.height,
+          w, h, signal, autoDetail, visible);
+        try {
+          ctx.drawImage(part, left, top);
+        } finally {
+          part.width = 0;
+        }
+      } finally {
+        if (image !== input) URL.revokeObjectURL(image.url);
+      }
+    }
+    return canvas;
+  } catch (error) {
+    canvas.width = 0;
+    throw error;
+  }
+}
+
 async function renderExport(source: SourceImage, edit: EditState, width: number, height: number, signal?: AbortSignal) {
   const { crop, transform, filters } = edit;
   const sx = Math.round(crop.x * source.width), sy = Math.round(crop.y * source.height);
   const sw = Math.min(source.width - sx, Math.max(1, Math.round(crop.w * source.width)));
   const sh = Math.min(source.height - sy, Math.max(1, Math.round(crop.h * source.height)));
   if (![width, height].every(n => Number.isInteger(n) && n > 0) || width * height > 64_000_000 || Math.max(width, height) > 32767) throw Error("Canvas size");
-  // Use native drawing for 1:1, or when extreme aspect changes would
-  // require more than 32 MB of cached scanlines.
-  if ((sw === width && sh === height) || width * Math.ceil(6 * Math.max(1, sh / height) + 1) > 2_000_000) {
+  // Native drawing preserves 1:1 edits and avoids excessive scanline caches.
+  if ((sw === width && sh === height) || exceedsRowBudget(width, sh, height)) {
     return renderCanvas(source, edit, { width, height });
   }
-  const scaled = await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal, filters.sharpen === 0);
+  const scaled = source.layers?.length
+    ? await renderLayers(source.layers, { x: sx, y: sy, width: sw, height: sh }, width, height, signal, filters.sharpen === 0)
+    : await resizeCrop(source.image, sx, sy, sw, sh, width, height, signal, filters.sharpen === 0);
   if (JSON.stringify(transform) === JSON.stringify(DEFAULT_TRANSFORM)
       && JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS)) return scaled;
   try {

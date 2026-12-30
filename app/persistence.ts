@@ -1,4 +1,4 @@
-import { cloneEdit, type EditState } from "./image-utils";
+import { cloneEdit, type EditState, type PlacedImage } from "./image-utils";
 
 const DB_NAME = "snapcanvas-workspace";
 const DB_VERSION = 2;
@@ -7,7 +7,7 @@ const ACTIVE_SESSION_ID = "active";
 
 export type CollageSnapshot<T = File> = {
   selected: number;
-  layers: { source: T; x: number; y: number; width: number; height: number; scale: number }[];
+  layers: PlacedImage<T>[];
 };
 
 type StoredSession = {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { canvasBlob, loadImageFile, type SourceImage } from "./image-utils";
+import { canvasBlob, layerBounds, loadImageFile, renderLayers, type SourceImage } from "./image-utils";
 import type { CollageSnapshot } from "./persistence";
 import { PixelView, pixels } from "./pixel-view";
 import { PasteButton } from "./paste";
@@ -36,20 +36,20 @@ function reflow(old: ReturnType<typeof arrange>, sources: SourceImage[]) {
   return next;
 }
 
-function draw(canvas: HTMLCanvasElement, layout: ReturnType<typeof arrange>, selected?: number) {
+function drawPreview(canvas: HTMLCanvasElement, layout: ReturnType<typeof arrange>, selected: number) {
   canvas.width = layout.width;
   canvas.height = layout.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw Error("Canvasを利用できません");
   ctx.imageSmoothingQuality = "high";
   layout.layers.forEach((layer, index) => {
-    const w = layer.width * layer.scale, h = layer.height * layer.scale;
-    ctx.drawImage(layer.source.image, layer.x - w / 2, layer.y - h / 2, w, h);
+    const { x, y, width: w, height: h } = layerBounds(layer);
+    ctx.drawImage(layer.source.image, x, y, w, h);
     if (index === selected) {
       ctx.strokeStyle = "#2166f3";
       ctx.lineWidth = 3;
       ctx.setLineDash([8, 6]);
-      ctx.strokeRect(layer.x - w / 2, layer.y - h / 2, w, h);
+      ctx.strokeRect(x, y, w, h);
     }
   });
 }
@@ -81,7 +81,7 @@ export function Collage({ images, restored, close, finish, fail }: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const points = useRef(new Map<number, { x: number; y: number }>()).current;
 
-  useEffect(() => { if (canvas.current) draw(canvas.current, layout, selected); }, [layout, selected]);
+  useEffect(() => { if (canvas.current) drawPreview(canvas.current, layout, selected); }, [layout, selected]);
   useEffect(() => {
     const sources = owned.current;
     return () => sources.forEach(image => URL.revokeObjectURL(image.url));
@@ -158,9 +158,9 @@ export function Collage({ images, restored, close, finish, fail }: {
   }
 
   async function renderPng() {
-    const result = document.createElement("canvas");
+    const { width, height, layers } = layout;
+    const result = await renderLayers(layers, { x: 0, y: 0, width, height }, width, height);
     try {
-      draw(result, layout);
       return await canvasBlob(result, "image/png", 1);
     } finally {
       result.width = 0;
@@ -205,7 +205,7 @@ export function Collage({ images, restored, close, finish, fail }: {
       {inspect && layer && <PixelView image={layer.source.url} size={layer.source} label="選択画像の原寸"/>}
       {layer && <button className="layer-info" onClick={() => setInspect(!inspect)}>
         {inspect ? "原寸 100%・並びに戻る" : `元画像 ${pixels(layer.source)} ・原寸表示`}
-        <small>配置 {pixels({width:layer.width * layer.scale,height:layer.height * layer.scale})} ／ 合成 {pixels(layout)}</small>
+        <small>配置 {pixels(layerBounds(layer))} ／ 合成 {pixels(layout)}</small>
       </button>}
       {!count && <div className="collage-intro">
         <strong>コピーした画像を貼り付け</strong>
