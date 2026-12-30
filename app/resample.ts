@@ -6,12 +6,12 @@ function sinc(x: number) {
   return Math.sin(angle) / angle;
 }
 
-// Mitchell-Netravali (B=0.15, C=0.43) reduces ringing around tightly spaced
+// Mitchell-Netravali (B=0.06, C=0.47) reduces ringing around tightly spaced
 // strokes. Blend near 1:1 so a small resize does not soften the image.
 function mitchell(x: number) {
   const t = Math.abs(x);
-  if (t < 1) return ((8.07 * t - 13.62) * t * t + 5.7) / 6;
-  if (t < 2) return (((-2.73 * t + 13.8) * t - 22.44) * t + 11.52) / 6;
+  if (t < 1) return ((8.64 * t - 14.46) * t * t + 5.88) / 6;
+  if (t < 2) return (((-2.88 * t + 14.46) * t - 23.28) * t + 11.76) / 6;
   return 0;
 }
 
@@ -155,7 +155,12 @@ export function enhanceRow(above: Uint8ClampedArray, row: Uint8ClampedArray,
     // An isolated line has contrast on both sides. At a one-sided step
     // limit sharpening to avoid adding a light or dark rim to a photo.
     const ridge = Math.min(1, Math.max(0, support) / Math.max(1, range * 0.42));
-    const delta = sign * (gain + extra) * (0.35 + 0.65 * ridge);
+    // Limit isolated ringing at a large step, but preserve low-contrast
+    // ridges whose neighbours agree on both sides.
+    const weak = Math.max(0, Math.min(1, (support - 3) / 10));
+    const texture = weak * Math.max(0, 1 - range / 80) * Math.min(6, support * strength * 0.9);
+    const guard = Math.min(1, Math.max(0, (range - 66) / 45)) * (1 - ridge);
+    const delta = sign * (gain + extra + texture) * (0.35 + 0.65 * ridge) * (1 - guard);
     for (let c = i; c < i + 3; c++) out[c] = row[c] + delta;
   }
 }
@@ -193,7 +198,12 @@ export function restoreStrokes(above: Uint8ClampedArray, row: Uint8ClampedArray,
     // Move away from the background along the existing colour direction.
     const edge = Math.min(15, Math.max(-15, (y - around) * 0.14))
       * amount * (1 - line) * Math.min(1, contrast / 250, (215 - ink) / 30);
-    const factor = Math.max(0, 1 + (gain + sign * edge) / ink);
+    // Lines between two samples have less peak contrast. Restrict the
+    // correction to narrow strokes and leave flat midtones unchanged.
+    const peak = Math.max(0, Math.min(1, (sign * (y - around) - 2) / 12));
+    const fine = amount * peak * Math.min(1, Math.abs(tone) / 54) *
+      Math.min(12, ink * 0.46, contrast / 480, Math.max(0, 65 - ink) * 0.42);
+    const factor = Math.max(0, 1 + (gain + fine + sign * edge) / ink);
     const background = sign < 0 ? 255 : 0;
     for (let c = i; c < i + 3; c++) out[c] = background + (row[c] - background) * factor;
   }

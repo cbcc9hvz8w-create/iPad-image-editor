@@ -181,3 +181,28 @@ test("1pxの平行線を縮小しても線の間が埋まらず、位置によ�
     }
   }
 });
+
+test("教材を1/6に縮小しても1pxの線とその隣の空白が区別できる", () => {
+  const axis = axisWeights(126, 21, true);
+  for (let phase = 0; phase < 6; phase++) {
+    const pixels = new Uint8ClampedArray(126 * 4).fill(255);
+    for (const x of [48 + phase, 60 + phase]) pixels.fill(20, x * 4, x * 4 + 3);
+    const filtered = new Float32Array(21 * 5);
+    const row = new Uint8ClampedArray(84);
+    const variance = new Float32Array(21);
+    horizontal(pixels, axis, filtered);
+    vertical([filtered], Float32Array.of(1), row, variance);
+    const out = new Uint8ClampedArray(84);
+    restoreStrokes(row, row, row, out, variance, 1);
+    assert.ok(out[36] - Math.max(out[32], out[40]) >= 19);
+  }
+});
+
+test("中間色の細い線を残し、強い段差の片側には縁取りを加えない", () => {
+  const out = new Uint8ClampedArray(12);
+  for (const [left, center, right, expected] of [[140,120,140,113],[30,30,200,30]]) {
+    const row = Uint8ClampedArray.from([left,center,right].flatMap(v => [v,v,v,255]));
+    enhanceRow(row,row,row,out,.4);
+    assert.equal(out[4],expected);
+  }
+});
